@@ -3,14 +3,12 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import Link from "next/link";
 import { useAccount } from "wagmi";
-import { base, baseSepolia } from "wagmi/chains";
 import { Swords, Sparkles, Zap, Shield, Dices, Trophy, Wallet } from "lucide-react";
 import { ShareButtons } from "@/components/ui/ShareButtons";
 import { useArenaBattleShareVerification } from "@/lib/contracts/hooks/useArenaBattleShareVerification";
 import { useCollection, type OwnedCard } from "@/lib/contracts/hooks/useCollection";
 import { useNpcRoster } from "@/lib/contracts/hooks/useNpcRoster";
-import { useModelStatus, type ModelStatusValue } from "@/lib/hooks/useModelStatus";
-import { BattleModel3DViewer, type BattleModel3DHandle, type BattleMoveClip } from "@/components/battle/BattleModel3DViewer";
+import { OwnedNftArtwork } from "@/components/collection/OwnedNftArtwork";
 import {
   mulberry32,
   getWeapon,
@@ -22,25 +20,13 @@ import {
   type BattleCard,
 } from "@/lib/battle/deterministicSim";
 
-type Fighter = BattleCard & { tokenId: bigint };
-
-const MOVE_CLIPS: Record<WeaponSlot, BattleMoveClip> = {
-  primary: "primary_attack",
-  secondary: "secondary_attack",
-  tertiary: "tertiary_attack",
-  special: "special_attack",
-};
+type Fighter = BattleCard & { tokenUri: string };
 
 function toFighter(owned: OwnedCard): Fighter {
-  return { ...owned.traits, tokenId: owned.tokenId };
+  return { ...owned.traits, tokenUri: owned.tokenUri };
 }
 
-// submit-battle-receipt only ever reads BattleCard fields (see its route) —
-// Fighter's tokenId is a bigint, and bigints throw a hard TypeError out of
-// JSON.stringify with no error boundary to catch it (this crashed every
-// battle that reached "complete", see arena/error.tsx). Strip it here at
-// the one call site that serializes a Fighter, rather than weakening the
-// Fighter/BattleCard type split everywhere else that needs the real tokenId.
+// Keep presentation data out of the receipt payload.
 function toBattleCard(fighter: Fighter): BattleCard {
   const { name, hp, armorType, primaryWeapon, primaryDamage, secondaryWeapon, secondaryDamage, tertiaryWeapon, tertiaryDamage, specialAttack, specialDamage } = fighter;
   return { name, hp, armorType, primaryWeapon, primaryDamage, secondaryWeapon, secondaryDamage, tertiaryWeapon, tertiaryDamage, specialAttack, specialDamage };
@@ -105,16 +91,7 @@ export default function ArenaPage() {
   }, [b]);
   const rngRef = useRef<() => number>(mulberry32(0));
 
-  const playerViewerRef = useRef<BattleModel3DHandle>(null);
-  const enemyViewerRef = useRef<BattleModel3DHandle>(null);
-
   const selectedOwned = ownedCards[playerCardIndex] ?? null;
-  // Player fighters always come from useCollection()'s default (mainnet);
-  // NPC fighters always come from useNpcRoster() (pinned to Base Sepolia) —
-  // so which chain each side's 3D model lives on is fixed by role here, not
-  // looked up per-card. See src/lib/modelStore.ts's statusKey comment for
-  // why the chain has to be explicit at all.
-  const playerModelStatus = useModelStatus(selectedOwned?.tokenId ?? null, base.id);
 
   const startBattleWith = useCallback(
     (playerOwned: OwnedCard, enemyOwned: OwnedCard) => {
@@ -142,7 +119,7 @@ export default function ArenaPage() {
   }, [selectedOwned, npcCards, startBattleWith]);
 
   useEffect(() => {
-    if (b.phase === "picking" && selectedOwned && npcCards.length > 0 && playerModelStatus.status === "ready") {
+    if (b.phase === "picking" && selectedOwned && npcCards.length > 0) {
       // Same shape as the pre-existing setState-in-effect pattern in
       // useRunnerProfile.ts / useSiweSession.ts — a genuine "sync local
       // state once an external readiness condition is met" case, not
@@ -152,9 +129,9 @@ export default function ArenaPage() {
       // eslint-disable-next-line react-hooks/set-state-in-effect
       pickRandomEnemy();
     }
-  }, [b.phase, selectedOwned, npcCards, playerModelStatus.status, pickRandomEnemy]);
+  }, [b.phase, selectedOwned, npcCards, pickRandomEnemy]);
 
-  // Phase-driven side effects — timing + animation triggers.
+  // Phase-driven timing for combat and hit effects.
   useEffect(() => {
     if (b.phase === "player-resolving") {
       const tFlash = setTimeout(() => {
@@ -169,7 +146,6 @@ export default function ArenaPage() {
           if (!cur.player || !cur.enemy) return;
           const slots: WeaponSlot[] = ["primary", "secondary", "tertiary"];
           const slot = slots[Math.floor(rngRef.current() * slots.length)];
-          enemyViewerRef.current?.playMove(MOVE_CLIPS[slot]);
           const attack = rollAttack(cur.enemy, slot, cur.player, ENEMY_CRIT_CHANCE, rngRef.current);
           const newPlayerHp = Math.max(0, cur.playerHp - attack.damage);
           setB((prev) => ({
@@ -245,7 +221,6 @@ export default function ArenaPage() {
     if (cur.phase !== "player-pick" || !cur.player || !cur.enemy) return;
     if (slot === "special" && cur.playerCharge < SPECIAL_CHARGE_MAX) return;
 
-    playerViewerRef.current?.playMove(MOVE_CLIPS[slot]);
     const attack = rollAttack(cur.player, slot, cur.enemy, PLAYER_CRIT_CHANCE, rngRef.current);
     const newEnemyHp = Math.max(0, cur.enemyHp - attack.damage);
     const newCharge = slot === "special" ? 0 : Math.min(SPECIAL_CHARGE_MAX, cur.playerCharge + 1);
@@ -275,9 +250,10 @@ export default function ArenaPage() {
   const cycleOwnedCard = () => {
     if (ownedCards.length === 0) return;
     setPlayerCardIndex((i) => (i + 1) % ownedCards.length);
+    setB(INITIAL);
   };
 
-  // ── Gates, in order: wallet -> owns a card -> NPC roster configured -> model ready ──
+  // ── Gates, in order: wallet -> owns a card -> NPC roster configured ──
 
   if (!isConnected) {
     return (
@@ -315,16 +291,6 @@ export default function ArenaPage() {
     );
   }
 
-  if (playerModelStatus.status !== "ready") {
-    return (
-      <ModelWaitScreen
-        status={playerModelStatus.status}
-        cardName={selectedOwned?.traits.name ?? "your Gundar-Frame"}
-        onSwitch={ownedCards.length > 1 ? cycleOwnedCard : undefined}
-      />
-    );
-  }
-
   if (!b.player || !b.enemy || b.phase === "picking") {
     return <LoadingScreen label="ENTERING ARENA..." />;
   }
@@ -353,7 +319,7 @@ export default function ArenaPage() {
         <div className="mx-auto max-w-5xl">
           <div className="mb-6 text-center">
             <div className="font-[family-name:var(--font-orbitron)] text-xs font-bold tracking-[0.3em] text-[var(--accent)]/60 uppercase">
-              PVE Arena · Your Gundar-Frame · 3D Turn-Based
+              PVE Arena · Your Gundar-Frame · Turn-Based
             </div>
             <h1 className="mt-2 font-[family-name:var(--font-orbitron)] text-2xl font-black tracking-wider text-white md:text-3xl">
               ARENA
@@ -363,7 +329,6 @@ export default function ArenaPage() {
           <div className="grid grid-cols-2 gap-4 md:gap-6 mb-6">
             <CardPanel
               card={b.player}
-              chainId={base.id}
               hp={b.playerHp}
               hpPct={playerHpPct}
               charge={b.playerCharge}
@@ -372,11 +337,9 @@ export default function ArenaPage() {
               shake={b.shake === "player"}
               flash={b.flash === "player"}
               winner={b.winner}
-              viewerRef={playerViewerRef}
             />
             <CardPanel
               card={b.enemy}
-              chainId={baseSepolia.id}
               hp={b.enemyHp}
               hpPct={enemyHpPct}
               charge={0}
@@ -385,7 +348,6 @@ export default function ArenaPage() {
               shake={b.shake === "enemy"}
               flash={b.flash === "enemy"}
               winner={b.winner}
-              viewerRef={enemyViewerRef}
             />
           </div>
 
@@ -496,48 +458,8 @@ function LoadingScreen({ label }: { label: string }) {
   );
 }
 
-function ModelWaitScreen({
-  status,
-  cardName,
-  onSwitch,
-}: {
-  status: ModelStatusValue;
-  cardName: string;
-  onSwitch?: () => void;
-}) {
-  const message =
-    status === "failed"
-      ? "3D generation failed for this Gundar-Frame. Try switching to a different one."
-      : "Every Gundar-Frame gets a real 3D model forged shortly after mint. This usually takes under a minute — the Arena needs it ready before you can fight.";
-  return (
-    <main className="flex min-h-screen items-center justify-center px-4">
-      <div className="text-center max-w-md">
-        <div className="mb-4 flex justify-center">
-          <span className="relative flex h-12 w-12 items-center justify-center">
-            <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-[var(--accent)]/40" />
-            <Swords size={28} className="relative text-[var(--accent)]" />
-          </span>
-        </div>
-        <h1 className="font-[family-name:var(--font-orbitron)] text-lg font-black tracking-wider text-white mb-3">
-          FORGING {cardName.toUpperCase()}
-        </h1>
-        <p className="text-sm text-[var(--foreground)]/60">{message}</p>
-        {onSwitch && (
-          <button
-            onClick={onSwitch}
-            className="mt-6 rounded-full border border-white/30 bg-[var(--background)]/40 px-6 py-3 font-[family-name:var(--font-orbitron)] text-xs font-bold tracking-wider text-white/80 transition-all hover:bg-white/10"
-          >
-            TRY A DIFFERENT FRAME
-          </button>
-        )}
-      </div>
-    </main>
-  );
-}
-
 function CardPanel({
   card,
-  chainId,
   hp,
   hpPct,
   charge,
@@ -546,10 +468,8 @@ function CardPanel({
   shake,
   flash,
   winner,
-  viewerRef,
 }: {
   card: Fighter;
-  chainId: number;
   hp: number;
   hpPct: number;
   charge: number;
@@ -558,7 +478,6 @@ function CardPanel({
   shake: boolean;
   flash: boolean;
   winner: "player" | "enemy" | null;
-  viewerRef: React.RefObject<BattleModel3DHandle | null>;
 }) {
   const isWinner = winner === side;
   const isLoser = winner !== null && winner !== side;
@@ -582,7 +501,12 @@ function CardPanel({
       }`}
     >
       <div className="aspect-square relative overflow-hidden bg-[var(--background)]">
-        <BattleModel3DViewer ref={viewerRef} tokenId={card.tokenId} chainId={chainId} name={card.name} className="w-full h-full" />
+        <OwnedNftArtwork
+          tokenUri={card.tokenUri}
+          alt={`${card.name} NFT artwork`}
+          className="flex h-full w-full items-center justify-center p-2 text-center text-xs text-[var(--foreground)]/60"
+          imageClassName="absolute inset-0 h-full w-full object-contain"
+        />
         <div className="absolute top-2 left-2 rounded px-2 py-1 backdrop-blur-sm border bg-[var(--background)]/70 border-[var(--border)]">
           <span className={`font-[family-name:var(--font-orbitron)] text-[9px] font-bold tracking-widest ${sideAccent}`}>
             {side === "player" ? "YOU" : "ENEMY"}
