@@ -1,3 +1,5 @@
+import type { NextRequest } from "next/server";
+import { ARENA_PLAYTEST_HOST, submitPrivateKeeperReceipt } from "@/lib/federation/privateKeeperReceipt";
 import { replayBattle } from "@/lib/battle/deterministicSim";
 import { computeProofHash } from "@/lib/federation/proofHash";
 import { submitBattleReceipt } from "@/lib/federation/warperKeeperClient";
@@ -6,11 +8,23 @@ import { handleBattleReceiptRequest } from "@/lib/federation/battleReceiptHandle
 export const maxDuration = 10;
 
 /**
- * Best-effort paper-only artifact construction, never gateway submission.
+ * Private playtest admission and legacy paper-only artifact construction.
  * Arena fires this request after battle completion and ignores its response.
  * The handler derives the result with the unchanged simulator and proof hash.
  */
-export async function POST(req: Request): Promise<Response> {
+export async function POST(req: NextRequest): Promise<Response> {
+  const signingConfig = process.env.ARENA_PLAYTEST_ADMISSION_SIGN;
+  if (process.env.GUNDARIUM_PRIVATE_PLAYTEST === "1") {
+    if (!signingConfig) {
+      return Response.json({ submitted: false, deliveryStatus: "not_configured" }, { status: 503 });
+    }
+    const { getPlaytestSessionAddress, SESSION_COOKIE_NAME } = await import("@/lib/auth");
+    return submitPrivateKeeperReceipt(req, {
+      signingConfig,
+      sessionId: req.cookies.get(SESSION_COOKIE_NAME)?.value,
+      getSessionAddress: id => getPlaytestSessionAddress(id, ARENA_PLAYTEST_HOST),
+    });
+  }
   return handleBattleReceiptRequest(req, {
     replayBattle,
     computeProofHash,

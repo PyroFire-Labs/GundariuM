@@ -15,6 +15,7 @@ const NONCE_TTL_SECONDS = 60 * 5; // 5 minutes
 
 interface SessionData {
   address: string;
+  playtestDomain?: string;
 }
 
 function sessionKey(sessionId: string): string {
@@ -43,11 +44,11 @@ export async function consumeNonce(nonce: string): Promise<boolean> {
   return result !== null;
 }
 
-export async function createSession(address: string): Promise<string> {
+export async function createSession(address: string, playtestDomain?: string): Promise<string> {
   const sessionId = crypto.randomUUID();
   await redis.set<SessionData>(
     sessionKey(sessionId),
-    { address },
+    { address, ...(playtestDomain ? { playtestDomain } : {}) },
     { ex: SESSION_TTL_SECONDS }
   );
   return sessionId;
@@ -64,6 +65,12 @@ export async function getSessionAddress(
     console.error(`getSessionAddress failed for session ${sessionId}:`, err);
     return null;
   }
+}
+
+export async function getPlaytestSessionAddress(sessionId: string, domain: string): Promise<string | null> {
+  if (!/^[a-f0-9-]{36}$/u.test(sessionId)) return null;
+  const session = await redis.get<SessionData>(sessionKey(sessionId));
+  return session?.playtestDomain === domain ? session.address : null;
 }
 
 export async function destroySession(sessionId: string | undefined): Promise<void> {
