@@ -24,7 +24,7 @@ function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promi
 }
 
 /**
- * Confirm the connector's live chain before sending a transaction and
+ * Confirm the connector's live account and chain before sending a transaction and
  * time out if the wallet stops responding.
  */
 export function createGuardedWrite(
@@ -33,13 +33,19 @@ export function createGuardedWrite(
   writeContractAsync: ReturnType<typeof useWriteContract>["writeContractAsync"]
 ) {
   return async (params: Parameters<typeof writeContractAsync>[0]) => {
-    if (account.connector?.getChainId) {
-      const liveChainId = await account.connector.getChainId().catch(() => chainId);
-      if (liveChainId !== chainId) {
-        throw new Error(
-          `Wallet reports it's on chain ${liveChainId}, but this needs chain ${chainId}. Try reconnecting your wallet.`
-        );
-      }
+    if (!account.connector?.getChainId || !account.address) throw new Error("Reconnect your wallet before continuing.");
+    const liveChainId = await withTimeout(account.connector.getChainId(), WALLET_REQUEST_TIMEOUT_MS,
+      WALLET_TIMEOUT_MESSAGE).catch(() => undefined);
+    if (!liveChainId) throw new Error("Could not verify the wallet network. Reconnect and retry.");
+    if (liveChainId !== chainId) {
+      throw new Error(
+        `Wallet reports it's on chain ${liveChainId}, but this needs chain ${chainId}. Try reconnecting your wallet.`
+      );
+    }
+    const accounts = await withTimeout(account.connector.getAccounts(), WALLET_REQUEST_TIMEOUT_MS,
+      WALLET_TIMEOUT_MESSAGE).catch(() => undefined);
+    if (accounts?.[0]?.toLowerCase() !== account.address.toLowerCase()) {
+      throw new Error("Wallet account changed or disconnected. Reconnect before continuing.");
     }
     return withTimeout(
       writeContractAsync(params),

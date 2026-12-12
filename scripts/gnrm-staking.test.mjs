@@ -48,4 +48,3 @@ test("approval confirmations match the exact GNRM token, spender and amount", ()
   assert.equal(matchesGnrmReceipt({ status: "success", logs: [log(otherWallet)] }, "approve", wallet, amount), false);
   assert.equal(matchesGnrmReceipt({ status: "success", logs: [log(STGNRM_ADDRESS, otherWallet)] }, "approve", wallet, amount), false);
 });
-

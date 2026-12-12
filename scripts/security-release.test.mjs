@@ -10,7 +10,9 @@ import { getContracts } from "../src/lib/contracts/addresses.ts";
 
 // Exercise the actual handlers, replacing only external services. Node runs
 // this file in its own test process. No network, wallet or provider credentials.
+const walletAddress = "0x"+"a".repeat(40);
 const mocks = {
+  "@/lib/mintIssuer": "export const issuanceReady = async () => globalThis.ready; export const verifiedIssuer = async () => async (_,recipient) => ({ recipient })",
   "@upstash/redis": "export const Redis = class { static fromEnv(){return globalThis.db} constructor(){return globalThis.db} }",
   "@/lib/kitbash/generate": "export class NoGeneratedImage extends Error {} export const generateKitbashImage = async () => globalThis.generate()",
   "@/lib/pinata/upload": "export const uploadImage = (...args) => globalThis.pin(...args); export const uploadMetadata = (...args) => globalThis.metadata(...args); export const recoverPin = id => globalThis.pinned.get(id)",
@@ -65,6 +67,7 @@ function test(name, body) {
     unavailable = false;
     fault = undefined;
     globalThis.paid = false;
+    globalThis.ready = true;
     globalThis.receipt = { status:"success", logs:[log] };
     globalThis.pinned = new Map();
     await body(t);
@@ -126,7 +129,7 @@ test("only the matching generation may pin, retries reuse the image and complete
   const result = await generate(request(free));
   assert.equal(result.status, 200);
   const {grant, traits} = await result.json();
-  const payload = {grant, imageBase64, name:"Test-Runner"};
+  const payload = {walletAddress,grant, imageBase64, name:"Test-Runner"};
   assert.equal((await upload(new Request("https://fixture.invalid",{method:"POST",body:new FormData()}))).status, 415);
   for (const change of [{grant:"0".repeat(64)}, {imageBase64:"AAAA"}, {traits}, {name:"*"}]) {
     assert.ok((await upload(request({...payload,...change}))).status >= 400);
@@ -148,6 +151,7 @@ test("only the matching generation may pin, retries reuse the image and complete
   assert.deepEqual(results.map(r => r.status).sort(), [200,409]);
   assert.equal((await upload(request(payload))).status, 200);
   assert.equal((await upload(request({...payload,name:"Other"}))).status, 400);
+  assert.equal((await upload(request({...payload,walletAddress:"0x"+"b".repeat(40)}))).status, 403);
   assert.equal(pins, 1);
   assert.equal(metadataCalls, 1);
 });
@@ -303,7 +307,7 @@ test("a failed payment checkpoint retains the intent across retries and an expir
 
 test("an image pin survives a lost checkpoint with no duplicate upload or name change", async t => {
   const {grant} = await (await generate(request(free))).json();
-  const payload = {grant, name:"Test-Runner", imageBase64};
+  const payload = {walletAddress,grant, name:"Test-Runner", imageBase64};
   let count = 0;
   t.mock.method(globalThis, "pin", async (_, id) => {
     count++;
@@ -316,7 +320,7 @@ test("an image pin survives a lost checkpoint with no duplicate upload or name c
   assert.equal((await upload(request(payload))).status, 503);
   fault = undefined;
   assert.equal((await upload(request({...payload,name:"Other"}))).status, 400);
-  assert.deepEqual(await (await upload(request(payload))).json(), {imageHash:"image",metadataUri:"ipfs://metadata"});
+  assert.deepEqual(await (await upload(request(payload))).json(), {imageHash:"image",metadataUri:"ipfs://metadata",authorization:{recipient:walletAddress}});
   assert.equal(count, 1);
   assert.ok(await db.pttl("mint:grant:"+grant) > 0);
 });
@@ -371,4 +375,20 @@ test("deployment alerts require a configured secret and a valid signature over t
   assert.equal(messages.length,1);
   assert.doesNotMatch(messages[0].text,/untrusted/);
   assert.equal(messages[0].parse_mode,undefined);
+});
+
+test("missing issuer blocks both free and paid generation without consuming the burn", async () => {
+  globalThis.ready = false;
+  globalThis.paid = true;
+  const before = generations;
+  const paid = {walletAddress,rerollTxHash:"0x"+"f".repeat(64),signature:"0x01"};
+  assert.equal((await generate(request(free))).status,503);
+  assert.equal((await generate(request(paid))).status,503);
+  assert.equal(generations,before);
+  globalThis.ready = true;
+  const result = await generate(request(paid));
+  assert.equal(result.status,200);
+  const {grant} = await result.json();
+  const other = {walletAddress:"0x"+"b".repeat(40),grant,name:"Other",imageBase64};
+  assert.equal((await upload(request(other))).status,403);
 });

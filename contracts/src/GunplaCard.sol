@@ -114,7 +114,7 @@ contract GunplaCard is
         address to,
         string calldata tokenUri,
         CardTraits calldata traits
-    ) external returns (uint256 tokenId) {
+    ) public virtual returns (uint256 tokenId) {
         require(mintPhase == MintPhase.PUBLIC, "GunplaCard: not in public phase");
         require(
             usdc.transferFrom(msg.sender, address(this), mintPriceUsdc),
@@ -139,7 +139,7 @@ contract GunplaCard is
         CardTraits calldata traits,
         uint8 tier,
         bytes32[] calldata proof
-    ) external returns (uint256 tokenId) {
+    ) public virtual returns (uint256 tokenId) {
         require(mintPhase != MintPhase.PAUSED, "GunplaCard: minting paused");
         require(whitelistMintCap == 0 || whitelistMintCount[msg.sender] < whitelistMintCap, "GunplaCard: mint cap reached");
         require(tierPrice[tier] > 0, "GunplaCard: invalid tier");
@@ -172,7 +172,7 @@ contract GunplaCard is
         address to,
         string calldata tokenUri,
         CardTraits calldata traits
-    ) external returns (uint256 tokenId) {
+    ) public virtual returns (uint256 tokenId) {
         require(mintPhase != MintPhase.PAUSED, "GunplaCard: minting paused");
         require(balanceOf(msg.sender) > 0, "GunplaCard: must own a card already");
         require(STGNRM.balanceOf(msg.sender) > 0, "GunplaCard: must be staking GNRM");

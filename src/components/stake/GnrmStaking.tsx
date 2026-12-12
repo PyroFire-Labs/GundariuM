@@ -277,4 +277,3 @@ function StakingPosition({ address }: { address: Address }) {
     </section>
   );
 }
-

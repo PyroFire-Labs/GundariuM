@@ -123,6 +123,10 @@ export function useReroll() {
       let rerollHash: `0x${string}` | null = resumable?.hash ?? null;
 
       if (!rerollHash) {
+        const status = await fetch("/api/mint-readiness", { cache: "no-store" });
+        if (!status.ok || (await status.json()).ready !== true) {
+          throw new Error("Minting is temporarily unavailable. No GNRM was burned.");
+        }
         if ((allowance ?? 0n) < rerollCost) {
           setPhase("approving");
           const approveHash = await guardedWrite({

@@ -132,4 +132,3 @@ export async function lookupRunnerIdentity(address: string): Promise<RunnerIdent
     clearTimeout(timer);
   }
 }
-

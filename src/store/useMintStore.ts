@@ -1,3 +1,4 @@
+import type { MintAuthorization } from "@/lib/contracts/mintAuthorization";
 import { create } from "zustand";
 import { persist, createJSONStorage } from "zustand/middleware";
 import { isHash, type Hash } from "viem";
@@ -44,6 +45,7 @@ interface MintState {
   generatedImageMimeType: string | null;
   imageIpfsHash: string | null;
   metadataUri: string | null;
+  authorization: MintAuthorization | null;
   mintedTokenId: bigint | null;
   mintReceipt: MintReceipt | null;
   error: string | null;
@@ -69,7 +71,7 @@ interface MintState {
   setTraits: (traits: TraitSet) => void;
   setCustomName: (name: string) => void;
   setImageIpfsHash: (hash: string) => void;
-  setMetadataUri: (uri: string) => void;
+  setMetadataUri: (uri: string, authorization: MintAuthorization) => void;
   completeMint: (mint: MintReceipt & { tokenId: bigint }) => void;
   setError: (error: string | null) => void;
   setPendingReroll: (pending: PendingReroll | null) => void;
@@ -90,6 +92,7 @@ const initialState = {
   generatedImageMimeType: null,
   imageIpfsHash: null,
   metadataUri: null,
+  authorization: null,
   mintedTokenId: null,
   mintReceipt: null,
   error: null,
@@ -124,6 +127,7 @@ export const useMintStore = create<MintState>()(
           grant: result.grant,
           imageIpfsHash: null,
           metadataUri: null,
+          authorization: null,
           generatedImageBase64: result.imageBase64,
           generatedImageMimeType: result.imageMimeType,
           step: "reveal",
@@ -140,7 +144,7 @@ export const useMintStore = create<MintState>()(
           };
         }),
       setImageIpfsHash: (hash) => set({ imageIpfsHash: hash }),
-      setMetadataUri: (uri) => set({ metadataUri: uri }),
+      setMetadataUri: (uri, authorization) => set({ metadataUri: uri, authorization }),
       completeMint: ({ tokenId, hash, chainId }) => set({
         mintedTokenId: tokenId,
         mintReceipt: { hash, chainId },
@@ -187,6 +191,7 @@ export const useMintStore = create<MintState>()(
           customName: state.customName,
           imageIpfsHash: state.imageIpfsHash,
           metadataUri: state.metadataUri,
+          authorization: state.authorization,
           pendingReroll: state.pendingReroll ?? (state.metadataUri ? null : state.paidPreview),
           mintReceipt: state.mintReceipt,
           mintedTokenId:

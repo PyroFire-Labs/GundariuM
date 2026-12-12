@@ -9,6 +9,7 @@ export type MintGrant = {
   digest: string;
   format: string;
   traits: TraitSet;
+  payer?: string;
   pinIntent?: string;
   imageHash?: string;
   metadataUri?: string;

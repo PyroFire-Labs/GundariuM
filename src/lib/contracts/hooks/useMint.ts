@@ -8,13 +8,14 @@ import {
   useAccount,
   useReadContract,
 } from "wagmi";
-import { erc20Abi, erc721Abi, isAddressEqual, parseEventLogs, zeroAddress, type Address, type TransactionReceipt } from "viem";
+import { erc20Abi, erc721Abi, isAddressEqual, parseEventLogs, verifyTypedData, zeroAddress, type Address, type TransactionReceipt } from "viem";
 import { GUNPLA_CARD_ABI } from "@/lib/contracts/abis/GunplaCard";
 import { getContracts } from "@/lib/contracts/addresses";
 import { createGuardedWrite } from "@/lib/contracts/guardedWrite";
 import { usePublicMintTerms } from "@/lib/contracts/hooks/usePublicMintTerms";
-import type { TraitSet, ArmorType } from "@/types/nft";
-import { rarityToIndex } from "@/types/nft";
+import type { TraitSet } from "@/types/nft";
+import { MINT_ABI } from "@/lib/contracts/abis/MintAuthorization";
+import { mintTypedData, traitsToOnchain, type MintAuthorization } from "@/lib/contracts/mintAuthorization";
 
 export type MintPhase =
   | "idle"
@@ -23,15 +24,6 @@ export type MintPhase =
   | "minting"
   | "done"
   | "error";
-
-const ARMOR_TYPE_MAP: Record<ArmorType, number> = {
-  Standard: 0,
-  Gundanium: 1,
-  "Phase Shift": 2,
-  "I-Field": 3,
-  "GN Particle": 4,
-  "Luna Titanium": 5,
-};
 
 function confirmedMintFromReceipt(receipt: TransactionReceipt, card: Address, recipient: Address) {
   if (receipt.status === "reverted") {
@@ -49,31 +41,6 @@ function confirmedMintFromReceipt(receipt: TransactionReceipt, card: Address, re
 // Streme's stGNRM receipt token (Base mainnet) — mirrors the STGNRM constant
 // checked on-chain by GunplaCard.mintCardAutoVip.
 const STGNRM_ADDRESS = "0x7EFDd2724910eD0e0614FA0c084eABD30c644C1D" as const;
-
-function traitsToOnchain(traits: TraitSet) {
-  return {
-    name: traits.name,
-    series: traits.series,
-    faction: traits.faction,
-    pilotName: traits.pilotName,
-    rarity: rarityToIndex(traits.rarity),
-    armorType: ARMOR_TYPE_MAP[traits.armorType],
-    hp: traits.hp,
-    primaryWeapon: traits.primaryWeapon,
-    primaryDamage: traits.primaryDamage,
-    secondaryWeapon: traits.secondaryWeapon,
-    secondaryDamage: traits.secondaryDamage,
-    tertiaryWeapon: traits.tertiaryWeapon,
-    tertiaryDamage: traits.tertiaryDamage,
-    specialAttack: traits.specialAttack,
-    specialDamage: traits.specialDamage,
-    repaintColor: traits.repaintColor ?? "",
-    decalId: traits.decalId ?? "",
-    frameId: 0,
-    colorShift: 0,
-    repaintStyle: 0,
-  };
-}
 
 export function useMint() {
   const [phase, setPhase] = useState<MintPhase>("idle");
@@ -156,12 +123,23 @@ export function useMint() {
   const isAutoVipEligible =
     (ownedCardCount ?? 0n) > 0n && (stgnrmBalance ?? 0n) > 0n;
 
-  const approveMint = async (amount: bigint) => {
+  const approveMint = async (amount: bigint, permit: MintAuthorization, uri: string, traits: TraitSet) => {
     if (!account.address || !contracts || !publicClient || !usdcAddress) return;
     setApproval(null);
     try {
       setError(null);
       setPhase("approving");
+      const contract = contracts.gunplaCard;
+      const [signer, used] = await Promise.all([
+        publicClient.readContract({ address: contract, abi: MINT_ABI, functionName: "mintSigner" }),
+        publicClient.readContract({ address: contract, abi: MINT_ABI, functionName: "redeemed", args: [permit.id] }),
+      ]);
+      if (used || permit.chainId !== chainId || !isAddressEqual(account.address, permit.recipient) ||
+          permit.deadline * 1000 <= Date.now() || amount <= 0n ||
+          (chainId === 8453 && !isAddressEqual(usdcAddress, "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913")) ||
+          !await verifyTypedData({ ...mintTypedData(contract, uri, traits, permit), address: signer, signature: permit.signature })) {
+        throw new Error("Mint verification failed. No approval was requested.");
+      }
       const hash = await guardedWrite({
         account: account.address,
         chainId,
@@ -188,92 +166,37 @@ export function useMint() {
     }
   };
 
-  const executeMint = async (
-    tokenUri: string,
-    traits: TraitSet
-  ) => {
+  async function executeMint(tokenUri: string, traits: TraitSet, authorization: MintAuthorization,
+    route: "public" | "whitelist" | "autoVip", price: bigint, tier = 0, proof: `0x${string}`[] = []) {
     if (!account.address || !contracts || !publicClient) return null;
     try {
       setPhase("minting");
-      const hash = await guardedWrite({
+      setError(null);
+      if (authorization.chainId !== chainId || !isAddressEqual(authorization.recipient, account.address) ||
+          authorization.deadline * 1000 <= Date.now() || approval?.amount !== price ||
+          approval.address !== account.address || approval.chainId !== chainId) {
+        throw new Error("Check your wallet, mint authorization and quote before minting.");
+      }
+      const permit = { id: authorization.id, deadline: BigInt(authorization.deadline), signature: authorization.signature };
+      const call = {
         account: account.address,
-        chainId,
         address: contracts.gunplaCard,
-        abi: GUNPLA_CARD_ABI,
-        functionName: "mintCard",
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        args: [account.address, tokenUri, traitsToOnchain(traits) as any],
-      });
+        abi: MINT_ABI,
+        functionName: "mintAuthorized",
+        args: [tokenUri, traitsToOnchain(traits), permit, { public:0, whitelist:1, autoVip:2 }[route], tier, proof, price],
+      } as const;
+      await publicClient.simulateContract(call);
+      const hash = await guardedWrite({ ...call, chainId });
       const receipt = await publicClient.waitForTransactionReceipt({ hash });
       const mint = confirmedMintFromReceipt(receipt, contracts.gunplaCard, account.address);
       setPhase("done");
       return mint;
     } catch (e) {
       setError(e instanceof Error ? e.message : "Mint failed");
-      setPhase("error");
-      return null;
-    }
-  };
-
-  async function executeWhitelistMint(
-    tokenUri: string,
-    traits: TraitSet,
-    tier: number,
-    proof: `0x${string}`[]
-  ) {
-    if (!account.address || !contracts || !publicClient) return null;
-    setPhase("minting");
-    setError(null);
-    try {
-      const onchainTraits = traitsToOnchain(traits);
-      const hash = await guardedWrite({
-        account: account.address,
-        chainId,
-        address: contracts.gunplaCard,
-        abi: GUNPLA_CARD_ABI,
-        functionName: "mintCardWhitelist",
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        args: [account.address, tokenUri, onchainTraits as any, tier, proof],
-      });
-      const receipt = await publicClient.waitForTransactionReceipt({ hash });
-      const mint = confirmedMintFromReceipt(receipt, contracts.gunplaCard, account.address);
-      setPhase("done");
-      return mint;
-    } catch (e: unknown) {
-      const msg = e instanceof Error ? e.message : "Mint failed";
-      setError(msg);
       setPhase("error");
       return null;
     }
   }
-
-  const executeAutoVipMint = async (
-    tokenUri: string,
-    traits: TraitSet
-  ) => {
-    if (!account.address || !contracts) return null;
-    try {
-      setPhase("minting");
-      setError(null);
-      const hash = await guardedWrite({
-        account: account.address,
-        chainId,
-        address: contracts.gunplaCard,
-        abi: GUNPLA_CARD_ABI,
-        functionName: "mintCardAutoVip",
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        args: [account.address, tokenUri, traitsToOnchain(traits) as any],
-      });
-      const receipt = await publicClient!.waitForTransactionReceipt({ hash });
-      const mint = confirmedMintFromReceipt(receipt, contracts.gunplaCard, account.address);
-      setPhase("done");
-      return mint;
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Mint failed");
-      setPhase("error");
-      return null;
-    }
-  };
 
   return {
     phase,
@@ -286,8 +209,6 @@ export function useMint() {
     approval,
     approveMint,
     executeMint,
-    executeWhitelistMint,
-    executeAutoVipMint,
     isAutoVipEligible,
     currentPhase,
     whitelistMintCount: wlMintCount as bigint | undefined,

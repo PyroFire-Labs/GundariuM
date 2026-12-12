@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Turnstile } from "@marsidev/react-turnstile";
 import { useMintStore } from "@/store/useMintStore";
 import { FACTIONS, FACTION_KEYS } from "@/lib/constants/factions";
@@ -14,8 +14,18 @@ export function MintLanding() {
 
   const [attempt, setAttempt] = useState(0);
 
+  const [ready, setReady] = useState<boolean | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    fetch("/api/mint-readiness", { cache: "no-store", signal: AbortSignal.timeout(7000) })
+      .then(async res => res.ok && (await res.json()).ready === true)
+      .catch(() => false)
+      .then(value => { if (!cancelled) setReady(value); });
+    return () => { cancelled = true; };
+  }, [attempt]);
+
   async function handleMint() {
-    if (!turnstileToken || generating) return;
+    if (!ready || !turnstileToken || generating) return;
     setGenerating(true);
     setFaction(selectedFaction);
     goTo("generating");
@@ -91,7 +101,7 @@ export function MintLanding() {
       </div>
 
       {/* Turnstile bot protection */}
-      {process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY && (
+      {ready && process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY && (
         <Turnstile
           key={attempt}
           siteKey={process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY}
@@ -102,7 +112,13 @@ export function MintLanding() {
         />
       )}
 
-      {!turnstileToken && (
+      {ready === null && <p role="status">Checking mint availability…</p>}
+      {ready === false && (
+        <p role="status">Minting is temporarily unavailable.{" "}
+          <button className="underline" onClick={() => { setReady(null); setAttempt(n => n + 1); }}>Retry</button>
+        </p>
+      )}
+      {ready && !turnstileToken && (
         process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY ? (
           <button className="text-sm underline" onClick={() => setAttempt(n => n + 1)}>
             Waiting for verification · Retry
@@ -111,7 +127,7 @@ export function MintLanding() {
       )}
       <button
         onClick={handleMint}
-        disabled={generating || !turnstileToken}
+        disabled={!ready || generating || !turnstileToken}
         className="px-8 py-4 bg-[var(--accent)] text-black font-[family-name:var(--font-orbitron)] font-bold text-lg rounded-xl hover:brightness-110 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
       >
         {generating ? "GENERATING..." : "MINT YOUR GUNDAR-FRAME"}

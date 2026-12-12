@@ -52,10 +52,19 @@ test("confirmation persists token and transaction together and keeps legacy succ
     assert.deepEqual(retry.pendingReroll, paidPreview);
     assert.equal(retry.grant, undefined);
     assert.equal(retry.generatedImageBase64, undefined);
-    store.getState().setMetadataUri("ipfs://complete");
+    const authorization = {id:HASH, recipient:paidPreview.walletAddress, chainId:8453,
+      deadline:Math.floor(Date.now()/1000)+3600, signature:"0x"+"01".repeat(65)};
+    store.getState().setMetadataUri("ipfs://complete",authorization);
+    const pinned = storage.get(STORAGE_KEY);
+    store.setState({authorization:null},false);
+    storage.set(STORAGE_KEY,pinned);
+    await store.persist.rehydrate();
+    assert.deepEqual(store.getState().authorization,authorization);
+    assert.equal(JSON.parse(pinned).state.grant,undefined);
     assert.equal(JSON.parse(storage.get(STORAGE_KEY)).state.pendingReroll, null);
     store.getState().reset();
     assert.equal(store.getState().mintReceipt, null);
+    assert.equal(store.getState().authorization, null);
   } finally {
     for (const [key, descriptor] of previous) {
       if (descriptor) Object.defineProperty(globalThis, key, descriptor);

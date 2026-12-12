@@ -23,6 +23,7 @@ export function MintConfirm() {
     generatedImageMimeType,
     imageIpfsHash,
     metadataUri,
+    authorization,
     setMetadataUri,
     setImageIpfsHash,
     completeMint,
@@ -42,8 +43,6 @@ export function MintConfirm() {
     approval,
     approveMint,
     executeMint,
-    executeWhitelistMint,
-    executeAutoVipMint,
     isAutoVipEligible,
     currentPhase,
     whitelistMintCount,
@@ -109,7 +108,15 @@ export function MintConfirm() {
     (quote?.route === "whitelist" && eligibleProof?.tier === 2 && wlPriceError) ||
     ((quote?.route === "autoVip" || (quote?.route === "whitelist" && eligibleProof?.tier === 1)) && vipPriceError);
   const effectivePrice = !wrongChain && !pricingError ? quote?.price : undefined;
-  const canApprove = account.isConnected && !!metadataUri && !!traits &&
+  const [expired, setExpired] = useState(false);
+  useEffect(() => {
+    if (!authorization) return;
+    const timer = setTimeout(() => setExpired(true), Math.max(0, authorization.deadline * 1000 - Date.now()));
+    return () => clearTimeout(timer);
+  }, [authorization]);
+  const authorized = !!authorization && !expired && authorization.chainId === targetChainId &&
+    authorization.recipient?.toLowerCase() === account.address?.toLowerCase();
+  const canApprove = authorized && account.isConnected && !!metadataUri && !!traits &&
     !!usdcAddress && effectivePrice !== undefined;
   const approvalMatches = phase === "approved" && approval?.address === account.address &&
     approval?.chainId === chainId && approval?.amount === effectivePrice;
@@ -117,7 +124,8 @@ export function MintConfirm() {
   const [attempt, setAttempt] = useState(0);
   const name = traits?.name;
   useEffect(() => {
-    if (metadataUri || !name || !grant || !generatedImageBase64) return;
+    const walletAddress = account.address;
+    if (metadataUri || !name || !grant || !generatedImageBase64 || !walletAddress) return;
     let cancelled = false;
     // Defer past strict-mode's initial mount/cleanup. A late response from
     // a previous generation must never replace the current card.
@@ -126,35 +134,27 @@ export function MintConfirm() {
         const res = await fetch("/api/mint-metadata", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ grant, name, imageBase64: generatedImageBase64 }),
+          body: JSON.stringify({ grant, name, walletAddress, imageBase64: generatedImageBase64 }),
         });
         const data = await res.json();
         if (!res.ok) throw new Error(data.error);
         if (cancelled || useMintStore.getState().grant !== grant) return;
         setImageIpfsHash(data.imageHash);
-        setMetadataUri(data.metadataUri);
+        if (!data.authorization) throw new Error("Missing mint authorization.");
+        setExpired(false);
+        setMetadataUri(data.metadataUri, data.authorization);
       } catch (e) {
         if (!cancelled) setError(e instanceof Error ? e.message : "IPFS upload failed");
       }
     }, 0);
     return () => { cancelled = true; clearTimeout(timer); };
-  }, [attempt, metadataUri, name, grant, generatedImageBase64, setImageIpfsHash, setMetadataUri, setError]);
+  }, [account.address, attempt, metadataUri, name, grant, generatedImageBase64, setImageIpfsHash, setMetadataUri, setError]);
 
   const handleMint = async () => {
-    if (!canApprove || !approvalMatches || !metadataUri || !traits || !quote) return;
-    let mint: Awaited<ReturnType<typeof executeMint>> = null;
-    if (quote.route === "whitelist" && eligibleProof) {
-      mint = await executeWhitelistMint(
-        metadataUri,
-        traits,
-        eligibleProof.tier,
-        eligibleProof.proof
-      );
-    } else if (quote.route === "autoVip") {
-      mint = await executeAutoVipMint(metadataUri, traits);
-    } else if (quote.route === "public") {
-      mint = await executeMint(metadataUri, traits);
-    }
+    if (!canApprove || !approvalMatches || !metadataUri || !traits || !quote || !authorization ||
+        effectivePrice === undefined || (quote.route === "whitelist" && !eligibleProof)) return;
+    const mint = await executeMint(metadataUri, traits, authorization, quote.route, effectivePrice,
+      eligibleProof?.tier, eligibleProof?.proof);
     if (mint) {
       completeMint({ ...mint, chainId });
       if (process.env.NEXT_PUBLIC_GUNDARIUM_MODEL_GENERATION_ENABLED === "1") {
@@ -174,7 +174,7 @@ export function MintConfirm() {
 
   const shownPrice = effectivePrice === undefined ? "—" : `${formatUnits(effectivePrice, 6)} USDC`;
   const canUpload = !!(name && grant && generatedImageBase64);
-  const isUploading = !metadataUri && !storeError && canUpload;
+  const isUploading = !!account.address && !metadataUri && !storeError && canUpload;
 
   return (
     <div className="w-full max-w-lg flex flex-col gap-5 items-center">
@@ -236,6 +236,13 @@ export function MintConfirm() {
         <p className="text-center text-red-400 text-sm">Couldn&apos;t read the mint price from Base. Please try again.</p>
       )}
 
+      {metadataUri && account.address && !authorized && (
+        <div role="alert" className="text-center text-sm">
+          {!authorization || expired ? (
+            <p>This mint authorization is missing or expired. <button className="underline" onClick={reset}>Start over</button></p>
+          ) : <p>Reconnect the wallet that requested this card.</p>}
+        </div>
+      )}
       {/* Error */}
       {error && (
         <p className="text-red-400 text-sm text-center px-2">{error}</p>
@@ -283,7 +290,9 @@ export function MintConfirm() {
         ) : !approvalMatches && (
           <button
             onClick={() => {
-              if (canApprove && effectivePrice !== undefined) void approveMint(effectivePrice);
+              if (canApprove && effectivePrice !== undefined && metadataUri && traits && authorization) {
+                void approveMint(effectivePrice, authorization, metadataUri, traits);
+              }
             }}
             disabled={!canApprove}
             className="w-full py-3 bg-[var(--accent)] text-black font-bold font-[family-name:var(--font-orbitron)] text-sm rounded-lg hover:brightness-110 transition-all disabled:opacity-50 disabled:cursor-not-allowed"

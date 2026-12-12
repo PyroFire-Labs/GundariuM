@@ -1,3 +1,4 @@
+import { issuanceReady } from "@/lib/mintIssuer";
 import { isIP } from "node:net";
 import { boundedJson } from "@/lib/boundedJson";
 import { prepareMintGrant, issueFreeGrant, reserve } from "@/lib/mintGrant";
@@ -114,6 +115,10 @@ export async function POST(req: Request) {
       }
     }
 
+    if (!await issuanceReady()) {
+      return NextResponse.json({ error: "Mint authorization is temporarily unavailable." }, { status: 503 });
+    }
+
     // Honor the user's faction selection. Validate against the canonical
     // faction list; treat anything unexpected (or missing) as UNKNOWN, which
     // produces a fully randomized roll across all universes.
@@ -173,7 +178,7 @@ export async function POST(req: Request) {
       });
     const { grant, data } = await prepareMintGrant(imageBase64, mimeType, traits);
     const response = { grant, traits, kitbashTraits, traitRarities, imageBase64, imageMimeType: mimeType };
-    if (payment) await payment.complete(response, data);
+    if (payment && walletAddress) await payment.complete(response, { ...data, payer: walletAddress.toLowerCase() });
     else await issueFreeGrant(grant, data);
     return NextResponse.json(response);
   } catch {

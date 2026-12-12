@@ -459,4 +459,3 @@ test("lets users retry definitive X rejections and guards against retrying an un
   assert.equal(send.mock.callCount(), 2);
   assert.equal(earnedDays.size, 0);
 });
-
