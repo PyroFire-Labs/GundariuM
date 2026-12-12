@@ -1,9 +1,10 @@
 "use client";
 
 import { useState } from "react";
-import { useReadContract, useWriteContract, usePublicClient, useAccount, useChainId } from "wagmi";
+import { useReadContract, useWriteContract, usePublicClient, useAccount, useSwitchChain } from "wagmi";
 import { DAILY_CHECKIN_ABI } from "@/lib/contracts/abis/DailyCheckIn";
 import { getContracts, isPlaceholder } from "@/lib/contracts/addresses";
+import { TARGET_CHAIN, TARGET_CHAIN_ID } from "@/lib/targetChain";
 
 export type CheckInPhase = "idle" | "checking-in" | "done" | "error";
 
@@ -11,14 +12,15 @@ export function useDailyCheckIn() {
   const [phase, setPhase] = useState<CheckInPhase>("idle");
   const [error, setError] = useState<string | null>(null);
 
-  const chainId = useChainId();
-  const { address } = useAccount();
-  const publicClient = usePublicClient();
+  const { address, chainId, isConnected } = useAccount();
+  const publicClient = usePublicClient({ chainId: TARGET_CHAIN_ID });
+  const { switchChainAsync, isPending: switchingNetwork } = useSwitchChain();
   const { writeContractAsync } = useWriteContract();
+  const wrongChain = isConnected && chainId !== TARGET_CHAIN_ID;
 
   let contracts: ReturnType<typeof getContracts> | null = null;
   try {
-    contracts = getContracts(chainId);
+    contracts = getContracts(TARGET_CHAIN_ID);
   } catch {
     /* unsupported chain */
   }
@@ -31,7 +33,8 @@ export function useDailyCheckIn() {
     abi: DAILY_CHECKIN_ABI,
     functionName: "getStreak",
     args: address ? [address] : undefined,
-    query: { enabled: contractReady && !!address },
+    chainId: TARGET_CHAIN_ID,
+    query: { enabled: contractReady && isConnected && !!address },
   });
 
   const [current, longest, total, lastDay, weekCount] = streakData ?? [0n, 0n, 0n, 0n, 0n];
@@ -40,19 +43,24 @@ export function useDailyCheckIn() {
   const perfectWeek = weekCount === 7n;
 
   const checkIn = async () => {
-    if (!contracts || !contractReady) return;
-    setPhase("checking-in");
+    if (!isConnected || !address || !contracts || !contractReady || !publicClient) return;
     setError(null);
-    if (!publicClient) {
-      setError("Wallet not connected to a supported network");
-      setPhase("error");
+    if (wrongChain) {
+      try {
+        await switchChainAsync({ chainId: TARGET_CHAIN_ID });
+      } catch {
+        setError(`Switch to ${TARGET_CHAIN.name} in your wallet to check in.`);
+      }
       return;
     }
+    setPhase("checking-in");
     try {
       const tx = await writeContractAsync({
         address: contracts.dailyCheckIn,
         abi: DAILY_CHECKIN_ABI,
         functionName: "checkIn",
+        account: address,
+        chainId: TARGET_CHAIN_ID,
         args: [],
       });
       const receipt = await publicClient.waitForTransactionReceipt({ hash: tx, timeout: 60_000 * 5 });
@@ -67,11 +75,12 @@ export function useDailyCheckIn() {
         return;
       }
 
+      await refetchStreak();
       setPhase("done");
-      refetchStreak();
+      return true;
     } catch (e) {
       const msg = e instanceof Error ? e.message : "Check-in failed";
-      setError(msg.includes("User rejected") ? "Transaction cancelled" : msg);
+      setError(/user rejected|user denied/i.test(msg) ? "Transaction cancelled" : "Couldn’t confirm your check-in. Check your wallet activity before retrying.");
       setPhase("error");
     }
   };
@@ -86,6 +95,9 @@ export function useDailyCheckIn() {
     phase,
     error,
     contractReady,
+    networkName: TARGET_CHAIN.name,
+    wrongChain,
+    switchingNetwork,
     checkIn,
     reset: () => {
       setPhase("idle");

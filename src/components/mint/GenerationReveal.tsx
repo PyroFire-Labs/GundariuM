@@ -42,6 +42,8 @@ export function GenerationReveal() {
     traitRarities,
     generatedImageBase64,
     generatedImageMimeType,
+    metadataUri,
+    pendingReroll,
     fallbackName,
     customName,
     faction,
@@ -58,6 +60,7 @@ export function GenerationReveal() {
     error: rerollError,
     rerollCost,
     ready: rerollReady,
+    resumable,
     executeReroll,
   } = useReroll();
 
@@ -65,21 +68,39 @@ export function GenerationReveal() {
     return null;
   }
 
-  // The base64 image is intentionally not persisted (size). If the user
-  // reloads before reaching the IPFS upload in MintConfirm, we can't recover
-  // the preview — offer a clean restart instead of a blank screen.
+  const handleReroll = async () => {
+    const result = await executeReroll(faction);
+    if (result) {
+      setGenerationResult(result);
+      if (resumable && !generatedImageBase64 && customName) setCustomName(customName);
+      // setGenerationResult resets customName to "", so a validation error
+      // left over from the previous card would otherwise sit under an empty
+      // input with MINT disabled — clearable only by typing and deleting a
+      // character.
+      setNameError(null);
+    }
+  };
+
+  const rerolling =
+    rerollPhase !== "idle" && rerollPhase !== "done" && rerollPhase !== "error";
+
+  // A paid preview can be recovered after a reload by signing the same burn.
   if (!generatedImageBase64) {
     return (
       <div className="flex flex-col items-center gap-4 py-12 max-w-sm text-center">
         <p className="text-sm text-[var(--foreground)]/70">
-          Your generation session was interrupted. Please reroll to forge a new Mobile Suit.
+          {pendingReroll
+            ? "Reconnect the original wallet on the same network to resume your paid reroll. No new burn is needed."
+            : "Your generation session was interrupted. Start a new Mobile Suit."}
         </p>
         <button
-          onClick={reset}
+          disabled={!!pendingReroll && (!resumable || !rerollReady || rerolling)}
+          onClick={resumable ? handleReroll : reset}
           className="px-6 py-3 bg-[var(--accent)] text-black font-[family-name:var(--font-orbitron)] font-bold rounded-xl hover:brightness-110 transition-all"
         >
-          REROLL
+          {pendingReroll ? "RESUME PAID REROLL" : "START OVER"}
         </button>
+        {rerollError && <p role="alert">{rerollError}</p>}
       </div>
     );
   }
@@ -94,21 +115,6 @@ export function GenerationReveal() {
 
   const canProceed = nameError === null;
 
-  const handleReroll = async () => {
-    const result = await executeReroll(faction);
-    if (result) {
-      setGenerationResult(result);
-      // setGenerationResult resets customName to "", so a validation error
-      // left over from the previous card would otherwise sit under an empty
-      // input with MINT disabled — clearable only by typing and deleting a
-      // character.
-      setNameError(null);
-    }
-  };
-
-  const rerolling =
-    rerollPhase !== "idle" && rerollPhase !== "done" && rerollPhase !== "error";
-
   const rerollCostDisplay = (rerollCost / 10n ** 18n).toString();
 
   const rerollLabel = !rerollReady
@@ -119,7 +125,7 @@ export function GenerationReveal() {
         ? "BURNING GNRM..."
         : rerollPhase === "generating"
           ? "REGENERATING..."
-          : `REROLL — ${rerollCostDisplay} GNRM`;
+          : resumable ? "RESUME PAID REROLL" : `REROLL — ${rerollCostDisplay} GNRM`;
 
   return (
     <div className="flex flex-col lg:flex-row gap-6 items-center lg:items-start justify-center w-full px-2">
@@ -147,6 +153,7 @@ export function GenerationReveal() {
           </label>
           <input
             id="custom-name"
+            disabled={!!metadataUri}
             type="text"
             maxLength={32}
             value={customName}
@@ -160,7 +167,7 @@ export function GenerationReveal() {
                 nameError ? "text-red-400" : "text-[var(--foreground)]/30"
               }`}
             >
-              {nameError ?? "Optional. Leave blank to use the auto-name."}
+              {metadataUri ? "Name confirmed with your card." : nameError ?? "Optional. Leave blank to use the auto-name."}
             </span>
             <span className="text-[10px] font-mono text-[var(--foreground)]/30">
               {customName.length}/32

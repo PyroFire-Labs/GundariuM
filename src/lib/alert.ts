@@ -8,14 +8,16 @@ export async function sendAlert(message: string): Promise<void> {
   try {
     await fetch(`${TELEGRAM_API}/bot${token}/sendMessage`, {
       method: "POST",
+      redirect: "error",
+      signal: AbortSignal.timeout(5000),
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         chat_id: chatId,
-        text: `🚨 <b>GundariuM</b>\n${message}`,
-        parse_mode: "HTML",
+        text: `🚨 GundariuM\n${message}`,
+        link_preview_options: { is_disabled: true },
       }),
     });
-  } catch (err) {
-    console.error("sendAlert: Telegram delivery failed:", err);
+  } catch {
+    console.error("Telegram alert delivery failed");
   }
 }

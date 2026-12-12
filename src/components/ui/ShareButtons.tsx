@@ -1,9 +1,9 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useState } from "react";
 import type { Rarity } from "@/types/nft";
 import { displayRarity } from "@/types/nft";
-import type { VerifiedSharePhase, useVerifiedShare } from "@/lib/contracts/hooks/useVerifiedShare";
+import { CONTRACT_ADDRESSES } from "@/lib/contracts/addresses";
 
 const SITE_URL = "https://gundarium.xyz";
 const DEFAULT_TEXT =
@@ -15,6 +15,7 @@ interface ShareButtonsProps {
     name: string;
     rarity: Rarity;
     tokenId: bigint | null;
+    chainId?: number;
   };
   /** Optional Arena battle context — shown after any battle, win or loss. */
   battle?: {
@@ -22,6 +23,7 @@ interface ShareButtonsProps {
     enemyName: string;
     hpPct: number;
     won: boolean;
+    resultPath: string;
   };
   /** Optional Frame-Runner dossier context. */
   dossier?: {
@@ -29,49 +31,29 @@ interface ShareButtonsProps {
     streak: number;
     exp: number;
   };
-  /** Called when any share action is triggered — e.g. to mark a daily task done. */
-  onShare?: () => void;
-  /** Opt-in verified flow — only ever passed from EXP-earning task rows. */
-  verified?: ReturnType<typeof useVerifiedShare>;
-  /** Icon-only, tighter-spaced rendering for dense placements like the collection grid. Has no effect on the `verified` branch. */
+  /** Feature X and Telegram on the mint confirmation screen. */
+  promoteMintShare?: boolean;
+  /** Use the X reward controls for sharing on the Daily Tasks page. */
+  hideX?: boolean;
+  /** Icon-only, tighter-spaced rendering for dense placements like the collection grid. */
   compact?: boolean;
 }
 
-function verifiedButtonLabel(phase: VerifiedSharePhase, canRetryConfirm: boolean): string {
-  switch (phase) {
-    case "intent-pending":
-      return "Confirming Share Intent...";
-    case "awaiting-share":
-      return "Opening Farcaster...";
-    case "confirm-pending":
-      return "Confirming On-Chain...";
-    case "done":
-      return "Shared!";
-    case "error":
-      return canRetryConfirm ? "Retry Confirm" : "Farcaster";
-    default:
-      return "Farcaster";
-  }
-}
-
 function buildShareText(
-  props: Pick<ShareButtonsProps, "card" | "battle" | "dossier">,
-  farcasterUsername: string | null
+  props: Pick<ShareButtonsProps, "card" | "battle" | "dossier">
 ): string {
   if (props.battle) {
     const { playerName, enemyName, hpPct, won } = props.battle;
     return won
-      ? `${playerName} just defeated ${enemyName} in the GundariuM Arena — ${Math.round(hpPct)}% HP remaining. Battle your own Gundar-Frame at gundarium.xyz/arena`
-      : `${playerName} fell to ${enemyName} in the GundariuM Arena. Think you'd do better? Battle your own Gundar-Frame at gundarium.xyz/arena`;
+      ? `${playerName} defeated ${enemyName} in the GundariuM Arena with ${Math.round(hpPct)}% HP left. Bring your Gundar-Frame into the Arena.`
+      : `${playerName} fell to ${enemyName} in the GundariuM Arena. Bring your Gundar-Frame into the Arena.`;
   }
   if (props.dossier) {
     const { address, streak, exp } = props.dossier;
-    const name = farcasterUsername ?? `${address.slice(0, 6)}...${address.slice(-4)}`;
+    const name = `${address.slice(0, 6)}...${address.slice(-4)}`;
     return [
-      `Frame-Runner: ${name}`,
-      `Currently Daily Streak = ${streak}`,
-      `Join the GundariuM game now and get your uniquely generated Gundar-Frame and battle me for a chance at glory!`,
-      `My current XP is ${exp.toLocaleString()}!`,
+      `${name} is a GundariuM Frame-Runner with a ${streak}-day streak and ${exp.toLocaleString()} EXP.`,
+      `Bring your Gundar-Frame into the Arena at ${SITE_URL}/arena.`,
     ].join("\n");
   }
   if (!props.card) return DEFAULT_TEXT;
@@ -79,144 +61,48 @@ function buildShareText(
   return `Just forged ${props.card.name}${tokenSuffix} — ${displayRarity(props.card.rarity)} tier — on GundariuM. Mint your own Gundar-Frame at gundarium.xyz/mint`;
 }
 
-export function ShareButtons({ card, battle, dossier, onShare, verified, compact }: ShareButtonsProps = {}) {
-  const [isFarcaster, setIsFarcaster] = useState(false);
-  const [farcasterUsername, setFarcasterUsername] = useState<string | null>(null);
-  const text = buildShareText({ card, battle, dossier }, farcasterUsername);
+export function ShareButtons({ card, battle, dossier, promoteMintShare, hideX, compact }: ShareButtonsProps = {}) {
+  const [copyStatus, setCopyStatus] = useState<"copied" | "manual" | null>(null);
+  const text = buildShareText({ card, battle, dossier });
+  const cardUrl = card?.tokenId != null
+    ? card.chainId === 84532
+      ? `https://sepolia.basescan.org/token/${CONTRACT_ADDRESSES[84532].gunplaCard}?a=${card.tokenId}`
+      : `${SITE_URL}/card/${card.tokenId}`
+    : SITE_URL;
   const embedUrl = battle
-    ? `${SITE_URL}/api/og/victory?player=${encodeURIComponent(battle.playerName)}&enemy=${encodeURIComponent(battle.enemyName)}&hp=${Math.round(battle.hpPct)}&won=${battle.won}`
+    ? `${SITE_URL}${battle.resultPath}`
     : dossier
       ? `${SITE_URL}/dossier/${dossier.address}`
-      : card?.tokenId !== undefined && card?.tokenId !== null
-        ? `${SITE_URL}/card/${card.tokenId.toString()}`
-        : SITE_URL;
-
-  useEffect(() => {
-    import("@farcaster/miniapp-sdk").then(async ({ sdk }) => {
-      const context = await sdk.context;
-      setIsFarcaster(!!context?.user?.fid);
-      if (context?.user?.username) {
-        setFarcasterUsername(context.user.username);
-        return;
-      }
-      // Not embedded in a Farcaster client — the connected wallet can
-      // still have a verified Farcaster account attached to it.
-      if (dossier?.address) {
-        fetch(`/api/runner-profile/${dossier.address}`)
-          .then((r) => r.json())
-          .then((data) => {
-            if (data?.farcasterUsername) setFarcasterUsername(data.farcasterUsername);
-          })
-          .catch(() => {});
-      }
-    }).catch(() => {});
-  }, [dossier?.address]);
-
-  const shareOnFarcaster = useCallback(async () => {
-    onShare?.();
-    if (isFarcaster) {
-      const { sdk } = await import("@farcaster/miniapp-sdk");
-      await sdk.actions.composeCast({
-        text: `${text}\n\n`,
-        embeds: [embedUrl],
-      });
-    } else {
-      window.open(
-        `https://warpcast.com/~/compose?text=${encodeURIComponent(text)}&embeds[]=${encodeURIComponent(embedUrl)}`,
-        "_blank"
-      );
-    }
-  }, [isFarcaster, text, embedUrl, onShare]);
-
-  const verifiedShareOnFarcaster = useCallback(async () => {
-    if (!verified) return;
-    if (verified.phase === "error" && verified.canRetryConfirm) {
-      await verified.retryConfirm();
-      return;
-    }
-    await verified.verifiedShare(async () => {
-      const { sdk } = await import("@farcaster/miniapp-sdk");
-      return sdk.actions.composeCast({ text: `${text}\n\n`, embeds: [embedUrl] });
-    });
-  }, [verified, text, embedUrl]);
-
-  const shareOnX = useCallback(() => {
-    onShare?.();
-    window.open(
-      `https://x.com/intent/tweet?text=${encodeURIComponent(text)}&url=${encodeURIComponent(embedUrl)}`,
-      "_blank"
-    );
-  }, [text, embedUrl, onShare]);
+      : cardUrl;
 
   const shareOnFacebook = useCallback(() => {
-    onShare?.();
     window.open(
       `https://www.facebook.com/sharer/sharer.php?u=${encodeURIComponent(embedUrl)}`,
-      "_blank"
+      "_blank",
+      "noopener,noreferrer"
     );
-  }, [embedUrl, onShare]);
+  }, [embedUrl]);
 
-  const shareGeneric = useCallback(async () => {
-    onShare?.();
+  async function shareGeneric() {
+    setCopyStatus(null);
     if (navigator.share) {
       try {
         await navigator.share({ title: "GundariuM", text, url: embedUrl });
-      } catch { /* user cancelled */ }
-    } else {
-      await navigator.clipboard.writeText(`${text} ${embedUrl}`);
+        return;
+      } catch (error) {
+        if (error instanceof Error && error.name === "AbortError") return;
+      }
     }
-  }, [text, embedUrl, onShare]);
-
-  if (verified) {
-    if (verified.hasSharedToday) {
-      return (
-        <div className="flex items-center justify-center">
-          <span className="font-[family-name:var(--font-orbitron)] text-[10px] font-bold tracking-widest text-[var(--accent)] uppercase">
-            Already Shared Today
-          </span>
-        </div>
-      );
+    if (navigator.clipboard) {
+      try {
+        await navigator.clipboard.writeText(`${text}\n${embedUrl}`);
+        setCopyStatus("copied");
+        return;
+      } catch {
+        // Some browser and embedded wallet contexts block clipboard access.
+      }
     }
-    if (!verified.ready) {
-      return (
-        <div className="flex items-center justify-center">
-          <button
-            disabled
-            title="This feature isn't live yet — check back soon"
-            className="flex items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-xs font-bold text-[var(--foreground)]/40 cursor-not-allowed"
-          >
-            Coming Soon
-          </button>
-        </div>
-      );
-    }
-    if (!isFarcaster) {
-      return (
-        <div className="flex items-center justify-center">
-          <button
-            disabled
-            title="Open in Farcaster to earn EXP for this"
-            className="flex items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-xs font-bold text-[var(--foreground)]/40 cursor-not-allowed"
-          >
-            Open in Farcaster to earn EXP for this
-          </button>
-        </div>
-      );
-    }
-    const busy = verified.phase !== "idle" && verified.phase !== "error" && verified.phase !== "cancelled";
-    return (
-      <div className="flex items-center justify-center">
-        <button
-          onClick={verifiedShareOnFarcaster}
-          disabled={busy}
-          className="flex items-center gap-1.5 rounded-lg border border-purple-500/30 bg-purple-500/10 px-3 py-2 text-xs font-bold text-purple-400 transition-all hover:bg-purple-500/20 hover:border-purple-500/50 disabled:opacity-60"
-        >
-          <svg viewBox="0 0 24 24" className="w-3.5 h-3.5 fill-current"><path d="M18.24 1.2H5.76A4.56 4.56 0 001.2 5.76v12.48a4.56 4.56 0 004.56 4.56h12.48a4.56 4.56 0 004.56-4.56V5.76a4.56 4.56 0 00-4.56-4.56zm.72 16.08h-.96l-.24-3.36h-.01c-.48 1.92-1.68 3.6-3.84 3.6-2.04 0-3.36-1.56-3.36-3.84 0-3.24 2.16-6.48 5.52-6.48.84 0 1.56.12 2.04.36l-.6 2.64c-.36-.12-.72-.24-1.2-.24-1.8 0-3.12 2.04-3.12 3.96 0 1.08.48 1.8 1.32 1.8 1.08 0 2.04-1.32 2.28-2.76l.48-2.52h-1.8l.36-1.68h4.68l-1.44 8.52z" /></svg>
-          {verifiedButtonLabel(verified.phase, verified.canRetryConfirm)}
-        </button>
-        {verified.error && <p className="ml-2 text-[10px] text-red-400">{verified.error}</p>}
-      </div>
-    );
+    setCopyStatus("manual");
   }
 
   const padding = compact ? "p-1.5" : "px-3 py-2";
@@ -224,22 +110,30 @@ export function ShareButtons({ card, battle, dossier, onShare, verified, compact
 
   return (
     <div className={compact ? "flex items-center gap-1" : "flex flex-wrap items-center justify-center gap-2"}>
-      <button
-        onClick={shareOnFarcaster}
-        title="Share on Farcaster"
-        className={`flex items-center ${gap} rounded-lg border border-purple-500/30 bg-purple-500/10 ${padding} text-xs font-bold text-purple-400 transition-all hover:bg-purple-500/20 hover:border-purple-500/50`}
-      >
-        <svg viewBox="0 0 24 24" className="w-3.5 h-3.5 fill-current"><path d="M18.24 1.2H5.76A4.56 4.56 0 001.2 5.76v12.48a4.56 4.56 0 004.56 4.56h12.48a4.56 4.56 0 004.56-4.56V5.76a4.56 4.56 0 00-4.56-4.56zm.72 16.08h-.96l-.24-3.36h-.01c-.48 1.92-1.68 3.6-3.84 3.6-2.04 0-3.36-1.56-3.36-3.84 0-3.24 2.16-6.48 5.52-6.48.84 0 1.56.12 2.04.36l-.6 2.64c-.36-.12-.72-.24-1.2-.24-1.8 0-3.12 2.04-3.12 3.96 0 1.08.48 1.8 1.32 1.8 1.08 0 2.04-1.32 2.28-2.76l.48-2.52h-1.8l.36-1.68h4.68l-1.44 8.52z" /></svg>
-        {!compact && "Farcaster"}
-      </button>
-      <button
-        onClick={shareOnX}
-        title="Share on X"
-        className={`flex items-center ${gap} rounded-lg border border-[var(--foreground)]/20 bg-[var(--foreground)]/5 ${padding} text-xs font-bold text-[var(--foreground)]/70 transition-all hover:bg-[var(--foreground)]/10 hover:border-[var(--foreground)]/30`}
-      >
-        <svg viewBox="0 0 24 24" className="w-3.5 h-3.5 fill-current"><path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z" /></svg>
-        {!compact && "X"}
-      </button>
+      {!hideX && (
+        <a
+          href={`https://x.com/intent/tweet?text=${encodeURIComponent(text)}&url=${encodeURIComponent(embedUrl)}`}
+          target="_blank"
+          rel="noopener noreferrer"
+          title="Share on X"
+          className={`flex items-center ${gap} rounded-lg border border-[var(--foreground)]/20 bg-[var(--foreground)]/5 ${padding} text-xs font-bold text-[var(--foreground)]/70 transition-all hover:bg-[var(--foreground)]/10 hover:border-[var(--foreground)]/30`}
+        >
+          <svg viewBox="0 0 24 24" className="w-3.5 h-3.5 fill-current"><path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z" /></svg>
+          {!compact && (battle ? "Share on X" : "X")}
+        </a>
+      )}
+      {promoteMintShare && (
+        <a
+          href={`https://t.me/share/url?url=${encodeURIComponent(embedUrl)}&text=${encodeURIComponent(text)}`}
+          target="_blank"
+          rel="noopener noreferrer"
+          title="Share on Telegram"
+          className={`flex items-center ${gap} rounded-lg border border-sky-500/30 bg-sky-500/10 ${padding} text-xs font-bold text-sky-400 transition-all hover:bg-sky-500/20 hover:border-sky-500/50`}
+        >
+          <svg aria-hidden="true" viewBox="0 0 24 24" className="w-3.5 h-3.5 fill-current"><path d="M21.9 4.1 2.7 11.5c-1.3.5-1.3 1.2-.2 1.5l4.9 1.5 1.9 5.7c.2.6.1.8.7.8.5 0 .7-.2.9-.4l2.4-2.4 5 3.7c.9.5 1.6.2 1.8-.9l3.3-15.5c.3-1.4-.5-2-1.5-1.4ZM9.5 14.1l9.6-6.1c.5-.3.9-.1.5.2l-8 7.2-.3 3.3-1.8-4.6Z" /></svg>
+          {!compact && "Telegram"}
+        </a>
+      )}
       <button
         onClick={shareOnFacebook}
         title="Share on Facebook"
@@ -248,14 +142,42 @@ export function ShareButtons({ card, battle, dossier, onShare, verified, compact
         <svg viewBox="0 0 24 24" className="w-3.5 h-3.5 fill-current"><path d="M24 12.073c0-6.627-5.373-12-12-12s-12 5.373-12 12c0 5.99 4.388 10.954 10.125 11.854v-8.385H7.078v-3.47h3.047V9.43c0-3.007 1.792-4.669 4.533-4.669 1.312 0 2.686.235 2.686.235v2.953H15.83c-1.491 0-1.956.925-1.956 1.874v2.25h3.328l-.532 3.47h-2.796v8.385C19.612 23.027 24 18.062 24 12.073z" /></svg>
         {!compact && "Facebook"}
       </button>
-      <button
-        onClick={shareGeneric}
-        title="Share"
-        className={`flex items-center ${gap} rounded-lg border border-[var(--border)] bg-[var(--surface)] ${padding} text-xs font-bold text-[var(--foreground)]/50 transition-all hover:border-[var(--accent)]/30 hover:text-[var(--accent)]`}
-      >
-        <svg viewBox="0 0 24 24" className="w-3.5 h-3.5 fill-current"><path d="M16 5l-1.42 1.42-1.59-1.59V16h-1.98V4.83L9.42 6.42 8 5l4-4 4 4zm4 5v11c0 1.1-.9 2-2 2H6c-1.11 0-2-.9-2-2V10c0-1.11.89-2 2-2h3v2H6v11h12V10h-3V8h3c1.1 0 2 .89 2 2z" /></svg>
-        {!compact && "Share"}
-      </button>
+      <div className="relative">
+        <button
+          type="button"
+          onClick={shareGeneric}
+          title="Share"
+          className={`flex items-center ${gap} rounded-lg border border-[var(--border)] bg-[var(--surface)] ${padding} text-xs font-bold text-[var(--foreground)]/50 transition-all hover:border-[var(--accent)]/30 hover:text-[var(--accent)]`}
+        >
+          <svg viewBox="0 0 24 24" className="w-3.5 h-3.5 fill-current"><path d="M16 5l-1.42 1.42-1.59-1.59V16h-1.98V4.83L9.42 6.42 8 5l4-4 4 4zm4 5v11c0 1.1-.9 2-2 2H6c-1.11 0-2-.9-2-2V10c0-1.11.89-2 2-2h3v2H6v11h12V10h-3V8h3c1.1 0 2 .89 2 2z" /></svg>
+          {!compact && "Share"}
+        </button>
+        {copyStatus === "copied" && (
+          <span
+            role="status"
+            className="absolute right-0 top-full z-10 mt-1 whitespace-nowrap rounded border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-xs text-[var(--accent)]"
+          >
+            Copied to clipboard
+          </span>
+        )}
+        {copyStatus === "manual" && (
+          <div className="absolute right-0 top-full z-10 mt-1 w-52 rounded border border-[var(--border)] bg-[var(--surface)] p-2 text-left text-xs text-[var(--foreground)]">
+            <label className="block">
+              Copy this text to share
+              <textarea
+                readOnly
+                value={`${text}\n${embedUrl}`}
+                onFocus={(event) => event.currentTarget.select()}
+                className="mt-1 block w-full rounded border border-[var(--border)] bg-[var(--background)] p-1"
+                rows={3}
+              />
+            </label>
+            <button type="button" onClick={() => setCopyStatus(null)} className="mt-1 text-[var(--accent)]">
+              Close
+            </button>
+          </div>
+        )}
+      </div>
     </div>
   );
 }

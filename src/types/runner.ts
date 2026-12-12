@@ -1,10 +1,6 @@
 /**
  * Runner Profile — the dossier-side identity of a wallet on GundariuM.
  *
- * Phase 1 of the Runner Dossier feature populates this from Farcaster
- * (via Neynar). Later phases will allow custom override for wallets
- * without Farcaster accounts, stored in Vercel KV / Upstash.
- *
  * Field naming intentionally uses "runner" prefix on the public-facing
  * concepts — see project_pyrofire_labs.md memory for the brand glossary
  * (Pilots are now Runners).
@@ -20,8 +16,7 @@ export interface RunnerProfile {
   /** The wallet this profile belongs to (lowercased). */
   address: string;
 
-  /** Source of the data. "farcaster" = pulled from Neynar; "custom" = stored in KV (Phase 2). */
-  source: "farcaster" | "custom" | "none";
+  source: "basename" | "ens" | "custom" | "none";
 
   /** Display name for the Runner. Falls back to truncated address if absent. */
   runnerName: string | null;
@@ -41,15 +36,6 @@ export interface RunnerProfile {
   /** External social handles the user wants associated with their Runner identity. */
   socials: RunnerSocial[];
 
-  /** Farcaster ID, if this profile is sourced from Farcaster. */
-  fid?: number;
-
-  /** Farcaster username, if applicable. */
-  farcasterUsername?: string;
-
-  /** Other verified addresses for this Farcaster account (cross-reference for badges, etc.). */
-  verifiedAddresses?: string[];
-
   /**
    * Starting lineup — a hero Gundar-Frame plus up to 4 support cards, in
    * deploy order (hero first; support[0] deploys if the hero falls, then
@@ -65,9 +51,7 @@ export interface RunnerLineup {
 }
 
 /**
- * A profile lookup that resolved to no identity at all (no Farcaster, no
- * custom profile yet). The frontend should fall back to displaying a
- * truncated address.
+ * A wallet without a resolved profile. Use its shortened address in the UI.
  */
 export function emptyRunnerProfile(address: string): RunnerProfile {
   return {

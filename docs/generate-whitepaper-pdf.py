@@ -41,6 +41,7 @@ def main():
                 "pandoc", MARKDOWN_SRC,
                 "-o", html_path,
                 "--standalone",
+                "--from=markdown+gfm_auto_identifiers",
                 f"--css={CSS_SRC}",
                 "-M", "pagetitle=GundariuM Whitepaper",
             ],
@@ -51,6 +52,7 @@ def main():
             [
                 CHROME,
                 "--headless", "--disable-gpu", "--no-pdf-header-footer",
+                f"--user-data-dir={os.path.join(tmp, 'chrome-profile')}",
                 f"--print-to-pdf={pdf_path}",
                 f"file://{html_path}",
             ],

@@ -68,8 +68,9 @@ READ THIS LARRY.MD
 scripts/recheck-result.json
 scripts/whitelist-missing-addresses.md
 
-# vip-watch local run state — who's already been added to the Guild Chat
+# vip-watch local run state
 scripts/vip-watch/.seen.json
+scripts/vip-watch/.seen-wallets.json
 
 # Claude Code worktrees and local-only settings — never commit a worktree's
 # own checkout (nested .git pointer, build artifacts) as regular tracked files

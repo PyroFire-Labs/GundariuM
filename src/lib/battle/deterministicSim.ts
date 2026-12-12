@@ -1,16 +1,15 @@
 /**
  * Pure, deterministic PvE Arena combat resolution — shared by the client
- * (src/app/arena/page.tsx) and the federation receipt route
+ * (src/app/arena/ArenaClient.tsx) and the federation receipt route
  * (src/app/api/federation/submit-battle-receipt/route.ts) so both compute a
  * battle's outcome the exact same way. If these ever drift apart, a
  * `deterministic: true` receipt stops being something the server can
  * actually verify — it'd just be trusting the client again.
  *
  * Matchup selection (which two cards fight) is deliberately NOT part of this
- * module or the seed contract — it's decided with plain Math.random() in
- * the component and the resulting player/enemy stat blocks are transmitted
- * explicitly in a receipt payload. `seed` here governs combat only: every
- * crit roll and every enemy weapon pick, nothing before the fight starts.
+ * module or the seed contract. The resulting player/enemy stat blocks
+ * are transmitted explicitly in a private receipt payload. `seed` here
+ * governs combat rolls and enemy weapon choices after the fight starts.
  */
 
 export type WeaponSlot = "primary" | "secondary" | "tertiary" | "special";

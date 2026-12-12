@@ -23,7 +23,7 @@ interface CardFrameProps {
   /**
    * Address of the card's current owner (or, during the mint flow, the
    * connected wallet that's about to mint). When provided, the card's
-   * RUNNER label resolves to that wallet's Farcaster identity (Phase 1)
+   * RUNNER label resolves to that wallet's onchain profile
    * or custom profile (future phases). Falls back to traits.pilotName.
    */
   ownerAddress?: string | null;
@@ -59,7 +59,7 @@ export function CardFrame({
   cosmetics,
   ownerAddress,
 }: CardFrameProps) {
-  // Phase 1 Runner Dossier: resolve the display name from Farcaster identity
+  // Phase 1 Runner Dossier: resolve the wallet’s onchain name
   // (or future custom profile) when an owner address is available. Falls
   // back to the on-chain pilotName trait if no owner is known or the lookup
   // returns no identity.

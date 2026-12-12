@@ -1,21 +1,18 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { Suspense, useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { useAccount } from "wagmi";
+import { useAccount, useChainId } from "wagmi";
+import { useQuery } from "@tanstack/react-query";
+import type { Address } from "viem";
+import { ConnectButton } from "@/components/wallet/ConnectButton";
 import { useDailyCheckIn } from "@/lib/contracts/hooks/useDailyCheckIn";
-import { useGnrmPurchaseCheck } from "@/lib/contracts/hooks/useGnrmPurchaseCheck";
-import { useMintedTodayCheck } from "@/lib/contracts/hooks/useMintedTodayCheck";
-import { useStakedTodayCheck } from "@/lib/contracts/hooks/useStakedTodayCheck";
-import { useCollection } from "@/lib/contracts/hooks/useCollection";
+import type { DailyTaskStatus } from "@/lib/contracts/dailyTaskChecks";
 import { ShareButtons } from "@/components/ui/ShareButtons";
-import { openInMiniAppOrBrowser } from "@/lib/openInMiniAppOrBrowser";
-import { useDossierShareVerification } from "@/lib/contracts/hooks/useDossierShareVerification";
-import { useArenaBattleShareStatus } from "@/lib/contracts/hooks/useArenaBattleShareVerification";
+import { XDossierReward } from "@/components/tasks/XDossierReward";
+import { GNRM_SWAP_URL } from "@/lib/gnrmSwapLink";
 import { useExpHistory } from "@/lib/contracts/hooks/useExpHistory";
 
-const GNRM_CAIP19 = "eip155:8453/erc20:0x271b01cc11032a4e23f0200f8f57eb45176ab491";
-const STREME_GNRM_URL = "https://streme.fun/token/0x271b01cc11032a4e23f0200f8f57eb45176ab491";
 
 function nextUtcMidnight(): Date {
   const now = new Date();
@@ -44,96 +41,97 @@ function useCountdownToNextUtcDay(active: boolean): string {
 
 export default function TasksPage() {
   const { address, isConnected } = useAccount();
-  const {
-    currentStreak,
-    totalCheckIns,
-    checkedInToday,
-    phase,
-    checkIn,
-    contractReady,
-    error: checkInError,
-  } = useDailyCheckIn();
-  const { count: mintedCount } = useCollection();
-  const { phase: gnrmPhase, check: checkGnrmBuy, error: gnrmError } = useGnrmPurchaseCheck();
-  const { phase: mintPhase, check: checkMintedToday, error: mintError } = useMintedTodayCheck();
-  const { phase: stakePhase, check: checkStakedToday, error: stakeError } = useStakedTodayCheck();
 
-  const gnrmVerified = gnrmPhase === "verified";
-  const mintedToday = mintPhase === "verified";
-  const stakedToday = stakePhase === "verified";
-  const countdown = useCountdownToNextUtcDay(checkedInToday);
-
-  // Permanent, always-growing base — streak/check-ins/minted-count never
-  // reset. The daily task flags below (stakedToday, gnrmVerified,
-  // perfectWeek, and the two share statuses) stay exactly as they were:
-  // they still gate the task checkmarks/buttons, resetting at UTC
-  // midnight until redone. What changed is that "Total EXP" no longer
-  // sums those live flags directly — doing so meant the displayed total
-  // dropped by up to 78+ points at every day boundary, before there was
-  // any chance to redo that day's tasks. Instead it sums a permanent
-  // history reconstructed from on-chain events (see useExpHistory), so
-  // the total only ever grows.
-  const permanentBaseExp = currentStreak * 10 + totalCheckIns * 5 + mintedCount * 25;
-  const expHistory = useExpHistory(address);
-  const exp = permanentBaseExp + expHistory.bonusExp;
-
-  const dossierShareVerification = useDossierShareVerification({ streak: currentStreak, exp });
-  const dossierShared = dossierShareVerification.hasSharedToday;
-  const arenaBattleShared = useArenaBattleShareStatus();
-
-  // useExpHistory only re-scans on its own when the wallet address changes —
-  // completing a task mid-session doesn't touch that, so without this the
-  // total would look frozen until the next full reload. Skips its own first
-  // fire since useExpHistory already scans once on mount by itself.
-  const expHistoryFirstRun = useRef(true);
-  useEffect(() => {
-    if (expHistoryFirstRun.current) {
-      expHistoryFirstRun.current = false;
-      return;
-    }
-    expHistory.refetch();
-    // expHistory.refetch is stable (useCallback with no deps); only the
-    // completion flags below should actually trigger a re-scan.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [checkedInToday, gnrmVerified, stakedToday, dossierShared, arenaBattleShared]);
-
-  // If the check comes back not-met, hand off to Farcaster's native swap
-  // inside a miniapp; outside one (swapToken isn't available in a plain
-  // browser tab), fall back to GNRM's Streme.fun page instead of a dead end.
-  const handleGnrmCheck = async () => {
-    const result = await checkGnrmBuy();
-    if (result !== "not-met") return;
-    try {
-      const { sdk } = await import("@farcaster/miniapp-sdk");
-      const ctx = await sdk.context;
-      if (ctx?.user?.fid) {
-        await sdk.actions.swapToken({ buyToken: GNRM_CAIP19 });
-        return;
-      }
-    } catch {
-      /* sdk unavailable outside a Farcaster miniapp — fall through below */
-    }
-    openInMiniAppOrBrowser(STREME_GNRM_URL);
-  };
-
-  // No Farcaster miniapp action exists for staking — always send to
-  // Streme's token page, which is where GNRM staking actually happens.
-  const handleStakeCheck = async () => {
-    const result = await checkStakedToday();
-    if (result === "not-met") {
-      openInMiniAppOrBrowser(STREME_GNRM_URL);
-    }
-  };
-
-  if (!isConnected) {
+  if (!address || !isConnected) {
     return (
-      <main className="flex min-h-screen items-center justify-center px-4">
-        <p className="text-[var(--foreground)]/50 font-[family-name:var(--font-orbitron)] text-sm tracking-widest">
-          CONNECT YOUR WALLET TO VIEW DAILY TASKS
+      <main className="flex min-h-screen flex-col items-center justify-center gap-4 px-4 text-center">
+        <h1 className="font-[family-name:var(--font-orbitron)] text-2xl font-black text-white">Daily Tasks</h1>
+        <p className="text-sm text-[var(--foreground)]/70" role="status">
+          Connect your wallet to earn EXP.
         </p>
+        <ConnectButton connectOnly />
       </main>
     );
   }
+
+  return <WalletTasks key={address.toLowerCase()} address={address} />;
+}
+
+function WalletTasks({ address }: { address: Address }) {
+  const {
+    checkedInToday: checkedInOnChain,
+    phase,
+    checkIn,
+    contractReady,
+    networkName,
+    wrongChain,
+    switchingNetwork,
+    error: checkInError,
+  } = useDailyCheckIn();
+  const network = useChainId();
+  const { snapshot, failed: expFailed, refreshing: refreshingExp, refresh: refreshExp } = useExpHistory(address, network);
+  const currentStreak = snapshot?.currentStreak;
+  const mintedCount = snapshot?.mintedCount;
+  const exp = snapshot?.totalExp;
+  const [utcDay, setUtcDay] = useState(() => Math.floor(Date.now() / 86_400_000));
+  useEffect(() => {
+    const timer = window.setTimeout(
+      () => setUtcDay(Math.floor(Date.now() / 86_400_000)),
+      Math.max(0, (utcDay + 1) * 86_400_000 - Date.now()),
+    );
+    return () => window.clearTimeout(timer);
+  }, [utcDay]);
+  const checkedInToday = checkedInOnChain || snapshot?.lastCheckInDay === utcDay;
+  const tasks = useQuery({
+    queryKey: ["daily-tasks", address.toLowerCase(), network],
+    queryFn: async ({ signal }): Promise<Record<"bought" | "minted" | "staked", DailyTaskStatus>> => {
+      const response = await fetch(`/api/daily-tasks?address=${address}&network=${network}`, { signal });
+      if (!response.ok) throw new Error("Daily task check unavailable");
+      return response.json();
+    },
+    retry: false,
+    staleTime: 30_000,
+  });
+  const gnrmVerified = tasks.data?.bought === "verified";
+  const mintedToday = tasks.data?.minted === "verified";
+  const stakedToday = tasks.data?.staked === "verified";
+  const refreshing = tasks.isFetching;
+  const checkTasks = () => tasks.refetch({ cancelRefetch: false });
+  const taskError = (task: "bought" | "minted" | "staked") =>
+    !refreshing && (tasks.isError || tasks.data?.[task] === "unavailable")
+      ? "Couldn’t verify this task on Base. Try again shortly."
+      : null;
+  const countdown = useCountdownToNextUtcDay(checkedInToday);
+
+  const previousTasks = useRef<typeof tasks.data>(undefined);
+  useEffect(() => {
+    if (!tasks.data) return;
+    const prior = previousTasks.current;
+    previousTasks.current = tasks.data;
+    if (prior && (
+      (prior.bought !== "verified" && tasks.data.bought === "verified") ||
+      (prior.minted !== "verified" && tasks.data.minted === "verified") ||
+      (prior.staked !== "verified" && tasks.data.staked === "verified")
+    )) void refreshExp();
+  }, [tasks.data, refreshExp]);
+
+  const handleCheckIn = async () => {
+    if (await checkIn()) await refreshExp();
+  };
+
+  const handleGnrmCheck = async () => {
+    const result = await checkTasks();
+    if (result.isSuccess && result.data?.bought === "not-met") {
+      window.location.assign(GNRM_SWAP_URL);
+    }
+  };
+
+  const handleStakeCheck = async () => {
+    const result = await checkTasks();
+    if (result.isSuccess && result.data?.staked === "not-met") {
+      window.location.assign("/stake");
+    }
+  };
 
   return (
     <main className="min-h-screen px-4 py-8 md:py-12">
@@ -150,18 +148,26 @@ export default function TasksPage() {
         <div className="grid grid-cols-2 gap-4 mb-6 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4">
           <div className="text-center">
             <div className="text-[10px] font-[family-name:var(--font-orbitron)] tracking-widest text-[var(--foreground)]/50 uppercase">
-              Total EXP
+              {exp != null && snapshot?.syncing ? "Saved EXP" : "Total EXP"}
             </div>
-            <div className="font-[family-name:var(--font-orbitron)] text-2xl font-black text-[var(--accent)]">
-              {exp.toLocaleString()}
+            <div aria-live="polite" className="font-[family-name:var(--font-orbitron)] text-2xl font-black text-[var(--accent)]">
+              {exp != null ? exp.toLocaleString() : expFailed && !refreshingExp ? "Unavailable" : "Syncing…"}
             </div>
+            {exp != null && snapshot?.syncing && !expFailed && (
+              <p role="status" className="mt-1 text-xs text-[var(--foreground)]/70">Syncing EXP history…</p>
+            )}
+            {expFailed && !refreshingExp && (
+              <button type="button" onClick={refreshExp} className="mt-1 text-xs text-[var(--foreground)] underline">
+                {exp == null ? "Retry EXP" : "Refresh last synced EXP"}
+              </button>
+            )}
           </div>
           <div className="text-center">
             <div className="text-[10px] font-[family-name:var(--font-orbitron)] tracking-widest text-[var(--foreground)]/50 uppercase">
               Daily Streak
             </div>
             <div className="font-[family-name:var(--font-orbitron)] text-2xl font-black text-[var(--accent)]">
-              {currentStreak}
+              {currentStreak ?? "—"}
             </div>
           </div>
         </div>
@@ -169,12 +175,18 @@ export default function TasksPage() {
         <div className="space-y-3">
           <TaskRow
             title="Check In"
-            expLabel="+10 EXP"
+            subtitle="Each day in your current streak adds 10 EXP"
+            expLabel="+5 EXP per check-in"
             done={checkedInToday}
             countdown={checkedInToday ? countdown : undefined}
-            actionLabel={contractReady ? (phase === "checking-in" ? "Checking In..." : "Check In") : "Unavailable"}
-            onAction={checkIn}
-            disabled={!contractReady || phase === "checking-in"}
+            actionLabel={
+              !contractReady ? "Unavailable" :
+              switchingNetwork ? "Switching…" :
+              wrongChain ? `Switch to ${networkName}` :
+              phase === "checking-in" ? "Checking In..." : "Check In"
+            }
+            onAction={handleCheckIn}
+            disabled={!contractReady || switchingNetwork || phase === "checking-in"}
             error={checkInError}
           />
           <TaskRow
@@ -183,25 +195,25 @@ export default function TasksPage() {
             expLabel="+12 EXP"
             done={gnrmVerified}
             actionLabel={
-              gnrmPhase === "checking" ? "Checking..." : gnrmPhase === "not-met" ? "Not Met — Buy GNRM" : "Check"
+              refreshing ? "Checking…" : taskError("bought") ? "Retry" : tasks.data?.bought === "not-met" ? "Buy GNRM" : "Check"
             }
             onAction={handleGnrmCheck}
-            disabled={gnrmPhase === "checking"}
-            error={gnrmError}
+            disabled={refreshing}
+            error={taskError("bought")}
           />
           <TaskRow
             title="Mint a Gundar-Frame"
             subtitle="Mint today to complete this task"
             expLabel="+25 EXP"
             done={mintedToday}
-            linkHref={mintedCount === 0 ? "/mint" : undefined}
+            linkHref={mintedCount === 0 && tasks.isSuccess && tasks.data.minted === "not-met" ? "/mint" : undefined}
             linkLabel="Mint Now"
             actionLabel={
-              mintPhase === "checking" ? "Checking..." : mintPhase === "not-met" ? "Not Met — Recheck" : "Check"
+              refreshing ? "Checking…" : taskError("minted") ? "Retry" : tasks.data?.minted === "not-met" ? "Recheck" : "Check"
             }
-            onAction={checkMintedToday}
-            disabled={mintPhase === "checking"}
-            error={mintError}
+            onAction={checkTasks}
+            disabled={refreshing}
+            error={taskError("minted")}
           />
           <TaskRow
             title="Stake Token"
@@ -209,26 +221,22 @@ export default function TasksPage() {
             expLabel="+50 EXP"
             done={stakedToday}
             actionLabel={
-              stakePhase === "checking" ? "Checking..." : stakePhase === "not-met" ? "Not Met — Stake GNRM" : "Check"
+              refreshing ? "Checking…" : taskError("staked") ? "Retry" : tasks.data?.staked === "not-met" ? "Stake GNRM" : "Check"
             }
             onAction={handleStakeCheck}
-            disabled={stakePhase === "checking"}
-            error={stakeError}
-          />
-          <DossierTaskRow
-            address={address}
-            streak={currentStreak}
-            exp={exp}
-            done={dossierShared}
-            verification={dossierShareVerification}
-          />
-          <TaskRow
-            title="Share an Arena Battle"
-            subtitle="Play a battle and share the result to earn this"
-            expLabel="+8 EXP"
-            done={arenaBattleShared}
+            disabled={refreshing}
+            error={taskError("staked")}
           />
         </div>
+        <section className="mt-6 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4">
+          <h2 className="font-[family-name:var(--font-orbitron)] text-sm font-bold text-white">Share Your Dossier</h2>
+          <div className="my-3">
+            <Suspense fallback={null}><XDossierReward wallet={address} exp={exp} onAward={refreshExp} /></Suspense>
+          </div>
+          {exp != null && currentStreak != null && (
+            <ShareButtons dossier={{ address, streak: currentStreak, exp }} hideX />
+          )}
+        </section>
       </div>
     </main>
   );
@@ -245,8 +253,6 @@ function TaskRow({
   disabled,
   linkHref,
   linkLabel,
-  onLinkClick,
-  placeholder,
   error,
 }: {
   title: string;
@@ -259,27 +265,17 @@ function TaskRow({
   disabled?: boolean;
   linkHref?: string;
   linkLabel?: string;
-  onLinkClick?: () => void;
-  placeholder?: boolean;
   error?: string | null;
 }) {
   return (
-    <div
-      className={`flex items-center justify-between rounded-xl border p-4 ${
-        placeholder ? "border-[var(--border)] bg-[var(--surface)]/50 opacity-50" : "border-[var(--border)] bg-[var(--surface)]"
-      }`}
-    >
-      <div>
+    <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4">
+      <div className="min-w-0 flex-1">
         <div className="font-[family-name:var(--font-orbitron)] text-sm font-bold text-white">{title}</div>
         {subtitle && <div className="text-[10px] text-[var(--foreground)]/50">{subtitle}</div>}
         <div className="font-mono text-[10px] text-[var(--accent)]">{expLabel}</div>
-        {error && <div className="text-[10px] text-red-400 mt-1">{error}</div>}
+        {error && <p role="status" className="mt-1 text-xs text-red-400 wrap-anywhere">{error}</p>}
       </div>
-      {placeholder ? (
-        <span className="font-[family-name:var(--font-orbitron)] text-[10px] font-bold tracking-widest text-[var(--foreground)]/40 uppercase">
-          Coming Soon
-        </span>
-      ) : done && countdown ? (
+      {done && countdown ? (
         <span className="font-mono text-xs text-[var(--foreground)]/60 border border-[var(--border)] rounded-full px-3 py-1">
           {countdown}
         </span>
@@ -292,8 +288,7 @@ function TaskRow({
           href={linkHref}
           target={linkHref.startsWith("http") ? "_blank" : undefined}
           rel={linkHref.startsWith("http") ? "noopener noreferrer" : undefined}
-          onClick={onLinkClick}
-          className="rounded-full bg-[var(--accent)] px-4 py-2 font-[family-name:var(--font-orbitron)] text-[10px] font-bold tracking-wider text-black transition-all hover:scale-105"
+          className="shrink-0 rounded-full bg-[var(--accent)] px-4 py-2 font-[family-name:var(--font-orbitron)] text-[10px] font-bold tracking-wider text-black transition-all hover:scale-105"
         >
           {linkLabel}
         </Link>
@@ -301,41 +296,11 @@ function TaskRow({
         <button
           onClick={onAction}
           disabled={disabled}
-          className="rounded-full bg-[var(--accent)] px-4 py-2 font-[family-name:var(--font-orbitron)] text-[10px] font-bold tracking-wider text-black transition-all hover:scale-105 disabled:opacity-40 disabled:cursor-not-allowed"
+          className="shrink-0 rounded-full bg-[var(--accent)] px-4 py-2 font-[family-name:var(--font-orbitron)] text-[10px] font-bold tracking-wider text-black transition-all hover:scale-105 disabled:opacity-40 disabled:cursor-not-allowed"
         >
           {actionLabel}
         </button>
       ) : null}
-    </div>
-  );
-}
-
-function DossierTaskRow({
-  address,
-  streak,
-  exp,
-  done,
-  verification,
-}: {
-  address: `0x${string}` | undefined;
-  streak: number;
-  exp: number;
-  done: boolean;
-  verification: ReturnType<typeof useDossierShareVerification>;
-}) {
-  return (
-    <div className="flex items-center justify-between rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4">
-      <div>
-        <div className="font-[family-name:var(--font-orbitron)] text-sm font-bold text-white">Share Your Dossier</div>
-        <div className="font-mono text-[10px] text-[var(--accent)]">+8 EXP</div>
-      </div>
-      {done ? (
-        <span className="font-[family-name:var(--font-orbitron)] text-[10px] font-bold tracking-widest text-[var(--accent)] uppercase">
-          Done
-        </span>
-      ) : (
-        address && <ShareButtons dossier={{ address, streak, exp }} verified={verification} />
-      )}
     </div>
   );
 }

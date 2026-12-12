@@ -5,9 +5,9 @@ import { DAILY_CHECKIN_ABI } from "@/lib/contracts/abis/DailyCheckIn";
 import { GUNPLA_CARD_ABI } from "@/lib/contracts/abis/GunplaCard";
 import { getContracts, isPlaceholder } from "@/lib/contracts/addresses";
 import { getLineup } from "@/lib/lineupStore";
-import { lookupFarcasterByAddress } from "@/lib/neynar";
-import { ipfsToHttp } from "@/lib/ipfs";
-import type { GunplaCardMetadata } from "@/types/nft";
+import { resolveDossierAddress } from "@/lib/xDossierShareStore";
+import { lookupRunnerIdentity } from "@/lib/runnerIdentity";
+import { loadCardArtwork } from "@/lib/cardArtwork";
 
 export const runtime = "nodejs";
 export const contentType = "image/png";
@@ -26,9 +26,10 @@ interface RouteContext {
 }
 
 export async function GET(_req: Request, { params }: RouteContext) {
-  const { address } = await params;
+  const { address: identifier } = await params;
+  const address = await resolveDossierAddress(identifier);
 
-  if (!/^0x[a-fA-F0-9]{40}$/.test(address)) {
+  if (!address) {
     return new Response("Invalid address", { status: 400 });
   }
 
@@ -56,8 +57,8 @@ export async function GET(_req: Request, { params }: RouteContext) {
     }
   }
 
-  const [farcasterProfile, lineup, balance] = await Promise.all([
-    lookupFarcasterByAddress(address).catch(() => null),
+  const [identity, lineup, balance] = await Promise.all([
+    lookupRunnerIdentity(address),
     getLineup(address).catch(() => null),
     publicClient
       .readContract({
@@ -115,33 +116,31 @@ export async function GET(_req: Request, { params }: RouteContext) {
       .catch(() => multicallContracts.map(() => ({ status: "failure" as const, error: new Error(), result: undefined })));
   }
 
-  const squadCardsRaw = await Promise.all(
-    tokenUriResults.map(async (result, i) => {
+  const squadCardsRaw = [];
+  for (let start = 0; start < tokenUriResults.length; start += 2) {
+    const batch = await Promise.all(tokenUriResults.slice(start, start + 2).map(async (result, index) => {
       if (result.status !== "success") return null;
       try {
         const tokenUri = result.result as string;
-        const res = await fetch(ipfsToHttp(tokenUri), { cache: "no-store" });
-        if (!res.ok) return null;
-        const metadata = (await res.json()) as GunplaCardMetadata;
+        const card = await loadCardArtwork(tokenUri, "dossier");
+        if (!card) return null;
         return {
-          imageUrl: ipfsToHttp(metadata.image),
-          name: metadata.name,
-          isHero: i === 0,
+          imageUrl: card.imageUrl,
+          name: card.metadata.name,
+          isHero: start + index === 0,
         };
       } catch {
         return null;
       }
-    })
-  );
+    }));
+    squadCardsRaw.push(...batch);
+  }
   const squadCards = squadCardsRaw.filter(
     (c): c is { imageUrl: string; name: string; isHero: boolean } => c !== null
   );
   const cardName = squadCards.find((c) => c.isHero)?.name ?? null;
 
-  const displayName =
-    farcasterProfile?.runnerName ||
-    (farcasterProfile?.farcasterUsername ? `@${farcasterProfile.farcasterUsername}` : null) ||
-    `${address.slice(0, 6)}...${address.slice(-4)}`;
+  const displayName = identity?.runnerName ?? `${address.slice(0, 6)}...${address.slice(-4)}`;
 
   const perfectWeek = weekCount >= 7;
 
@@ -186,11 +185,6 @@ export async function GET(_req: Request, { params }: RouteContext) {
           <div style={{ display: "flex", fontSize: "44px", fontWeight: 900, color: "#ffffff", lineHeight: 1.1 }}>
             {displayName}
           </div>
-          {farcasterProfile?.fid && (
-            <div style={{ display: "flex", fontSize: "18px", fontWeight: 700, color: "#60a5fa" }}>
-              FID {farcasterProfile.fid}
-            </div>
-          )}
         </div>
         {cardName && (
           <div style={{ display: "flex", fontSize: "16px", color: "rgba(255,255,255,0.4)", letterSpacing: "0.1em", marginBottom: "24px" }}>

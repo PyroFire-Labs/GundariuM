@@ -108,31 +108,18 @@ export function useReroll() {
   // a wrong-chain wallet from triggering a real burn.
   const ready = contractReady && !!gnrmAddress && !wrongChain;
 
+  const resumable = pendingReroll && pendingReroll.chainId === chainId &&
+    pendingReroll.walletAddress.toLowerCase() === account.address?.toLowerCase() ? pendingReroll : null;
+
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   async function executeReroll(faction: string | null): Promise<any | null> {
     if (!account.address || !contracts || !publicClient || !ready || !gnrmAddress) return null;
     setError(null);
 
     try {
-      // If a previous attempt already confirmed the burn on-chain, resume
-      // from there instead of re-running approve+reroll (which would burn
-      // GNRM a second time for the same reroll).
-      //
-      // A remembered burn is only resumable by the wallet that paid for it,
-      // on the chain it was paid on: the backend requires the `Rerolled`
-      // event's `user` to equal the caller and looks the tx up on exactly one
-      // configured chain. A mismatch is therefore not-applicable rather than
-      // invalid — fall through to a fresh burn for the current wallet/chain
-      // and leave the stored entry alone, since the wallet that owns it may
-      // reconnect (or NEXT_PUBLIC_CHAIN_ID may point back) and redeem it.
-      const resumable =
-        pendingReroll &&
-        pendingReroll.walletAddress.toLowerCase() ===
-          account.address.toLowerCase() &&
-        pendingReroll.chainId === chainId
-          ? pendingReroll
-          : null;
-
+      if (pendingReroll && !resumable) {
+        throw new Error("Reconnect the wallet and network used for the pending reroll before starting another.");
+      }
       let rerollHash: `0x${string}` | null = resumable?.hash ?? null;
 
       if (!rerollHash) {
@@ -169,13 +156,6 @@ export function useReroll() {
         // else that could fail (signature, Gemini) — so a retry never
         // re-burns. Stamped with the paying wallet and chain so a later
         // session can tell whether it is allowed to resume from it.
-        //
-        // Known residual: this is a single slot, so a second wallet's fresh
-        // burn overwrites a first wallet's unredeemed one. It takes a wallet
-        // switch *while* holding an unredeemed burn, and the first wallet's
-        // record is only lost once the second actually pays. If that ever
-        // matters, the fix is to key this by `${chainId}:${wallet}` and keep
-        // one entry per payer rather than one entry overall.
         setPendingReroll({
           hash: newRerollHash,
           walletAddress: account.address,
@@ -223,16 +203,14 @@ export function useReroll() {
         throw new Error(reason ?? "Reroll generation failed");
       }
 
-      // The server marks the payment consumed *before* it responds, so a 2xx
-      // means this burn is spent no matter what happens next. Clear before
-      // touching the body: a throw from res.json() (dropped connection,
-      // malformed payload) would otherwise leave the client retrying a hash
-      // the server has already redeemed, which only ever answers 402.
-      setPendingReroll(null);
-
+      // Keep the burn across interrupted responses. A retry retrieves the
+      // same wallet-bound grant and artwork while the grant is valid.
       const data = await res.json();
+      if (!data?.grant || !data.imageBase64 || !data.traits || !data.kitbashTraits || !data.traitRarities) {
+        throw new Error("Incomplete result. Retry your paid reroll.");
+      }
       setPhase("done");
-      return data;
+      return { ...data, paidPreview: { hash: rerollHash, walletAddress: account.address, chainId } };
     } catch (e) {
       setError(e instanceof Error ? e.message : "Reroll failed");
       setPhase("error");
@@ -245,5 +223,5 @@ export function useReroll() {
     setError(null);
   }
 
-  return { phase, error, rerollCost, ready, executeReroll, reset };
+  return { phase, error, rerollCost, ready, resumable: !!resumable, executeReroll, reset };
 }

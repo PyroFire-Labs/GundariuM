@@ -1,3 +1,7 @@
+import { isIP } from "node:net";
+import { boundedJson } from "@/lib/boundedJson";
+import { prepareMintGrant, issueFreeGrant, reserve } from "@/lib/mintGrant";
+import { z } from "zod";
 import { NextResponse } from "next/server";
 import type { KitbashTraits, TraitSet } from "@/types/nft";
 import {
@@ -7,38 +11,36 @@ import {
   getTraitRarity,
 } from "@/lib/kitbash/traits";
 import { pickFallbackName } from "@/lib/kitbash/namePools";
-import { generateKitbashImage } from "@/lib/kitbash/generate";
+import { generateKitbashImage, NoGeneratedImage } from "@/lib/kitbash/generate";
 import { verifyTurnstile } from "@/lib/turnstile";
 import { checkRateLimit } from "@/lib/rateLimit";
 import { FACTION_KEYS, type FactionKey } from "@/lib/constants/factions";
 import { verifyRerollPayment } from "@/lib/rerollVerification";
-import { markRerollTxConsumed } from "@/lib/rerollStore";
+import { REROLL_REASON } from "@/lib/rerollReasons";
+import { beginReroll } from "@/lib/rerollStore";
 
 export const maxDuration = 30;
 
-export async function POST(req: Request) {
-  try {
-    const body = await req.json().catch(() => ({}));
-    const {
-      faction: factionHint,
-      turnstileToken,
-      walletAddress,
-      rerollTxHash,
-      signature,
-    } = body as {
-      faction?: string;
-      turnstileToken?: string;
-      walletAddress?: string;
-      rerollTxHash?: string;
-      signature?: string;
-    };
+const generation = z.strictObject({
+  faction: z.string().max(64).nullish(),
+  turnstileToken: z.string().max(2048).nullish(),
+  walletAddress: z.string().regex(/^0x[0-9a-fA-F]{40}$/).optional(),
+  rerollTxHash: z.string().regex(/^0x[0-9a-fA-F]{64}$/).optional(),
+  signature: z.string().regex(/^0x[0-9a-fA-F]+$/).optional(),
+});
 
-    // Anti-abuse: verify Turnstile
-    if (turnstileToken) {
-      const valid = await verifyTurnstile(turnstileToken);
-      if (!valid) {
-        return NextResponse.json({ error: "Bot detected" }, { status: 403 });
-      }
+export async function POST(req: Request) {
+  let release;
+  try {
+    const body = await boundedJson(req, 32_768);
+    if (body instanceof Response) return body;
+    const input = generation.safeParse(body);
+    if (!input.success) return NextResponse.json({ error: "Invalid generation request" }, { status: 400 });
+    const { faction: factionHint, turnstileToken, walletAddress, rerollTxHash, signature } = input.data;
+
+    // Paid retries use the wallet signature and verified burn below.
+    if (!rerollTxHash && !await verifyTurnstile(turnstileToken)) {
+      return NextResponse.json({ error: "Verification failed. Please retry." }, { status: 403 });
     }
 
     // Two-layer rate limit per IP: the hourly bucket throttles burst abuse;
@@ -53,7 +55,10 @@ export async function POST(req: Request) {
     // an abuser — after already paying. The paid ceiling still bounds spend
     // against a compromised or looping wallet.
     //
-    const ip = req.headers.get("x-forwarded-for") ?? "unknown";
+    // The ingress must overwrite forwarding headers. Bound total free calls
+    // independently of client attribution, even when the proxy is misconfigured.
+    const forwarded = req.headers.get("x-forwarded-for")?.split(",").at(-1)?.trim();
+    const ip = forwarded && isIP(forwarded) ? forwarded : "unknown";
     const isPaidReroll = !!rerollTxHash;
     const [hourly, daily] = await Promise.all([
       isPaidReroll
@@ -86,6 +91,8 @@ export async function POST(req: Request) {
           { status: 400 }
         );
       }
+      release = await reserve("mint:reroll:" + rerollTxHash.toLowerCase());
+      if (!release) return NextResponse.json({ error: "Reroll in progress. Retry shortly." }, { status: 409 });
       const verification = await verifyRerollPayment({
         walletAddress,
         rerollTxHash,
@@ -96,6 +103,14 @@ export async function POST(req: Request) {
           { error: verification.reason ?? "Reroll payment could not be verified" },
           { status: 402 }
         );
+      }
+    }
+
+    if (!rerollTxHash) {
+      const budget = Number(process.env.MINT_DAILY_GENERATION_LIMIT ?? 100);
+      if (!Number.isSafeInteger(budget) || budget < 1 ||
+          !(await checkRateLimit("gen:global:day", budget, 86_400_000)).allowed) {
+        return NextResponse.json({ error: "Generation capacity reached. Try later." }, { status: 429 });
       }
     }
 
@@ -115,11 +130,6 @@ export async function POST(req: Request) {
     const name = pickFallbackName(rarity);
     const faction = validHint ?? deriveFaction(kitbashTraits.colorway);
     const armorType = deriveArmorType(kitbashTraits);
-
-    const { imageBase64, mimeType } = await generateKitbashImage(
-      kitbashTraits,
-      validHint ?? undefined
-    );
 
     const traits: TraitSet = {
       name,
@@ -145,36 +155,35 @@ export async function POST(req: Request) {
       ])
     );
 
-    // Only mark the payment consumed once generation actually succeeded —
-    // if Gemini fails, the tx hash and signature stay valid so a retry
-    // doesn't cost a second burn.
-    if (rerollTxHash) {
-      // Scoped try/catch: the user already paid (verified on-chain above) and
-      // Gemini already generated their card by this point. A transient Redis
-      // failure here is a bookkeeping problem, not a reason to throw away a
-      // successful, already-paid-for generation — log and continue so the
-      // response below still returns. Worst case on a Redis outage is the
-      // same narrow tx-hash replay window isRerollTxConsumed already accepts.
-      try {
-        await markRerollTxConsumed(rerollTxHash);
-      } catch (err) {
-        console.error(`markRerollTxConsumed failed for ${rerollTxHash}:`, err);
-      }
+    const payment = rerollTxHash && walletAddress ? await beginReroll(rerollTxHash, walletAddress) : null;
+    if (payment?.status === "recovered") return NextResponse.json(payment.response);
+    if (payment?.status === "spent") {
+      return NextResponse.json({ error: REROLL_REASON.ALREADY_USED }, { status: 402 });
+    }
+    if (payment?.status === "pending") {
+      return NextResponse.json({ error: "Payment pending. Retry shortly or contact support with the burn transaction. Do not burn again." }, { status: 409 });
     }
 
-    return NextResponse.json({
-      traits,
-      kitbashTraits,
-      traitRarities,
-      imageBase64,
-      imageMimeType: mimeType,
-    });
-  } catch (error) {
-    console.error("Kitbash generation failed:", error);
+    const { imageBase64, mimeType } = await generateKitbashImage(kitbashTraits, validHint ?? undefined)
+      .catch(async error => {
+        // An explicit empty response can be retried. Transport errors are
+        // ambiguous and retain the intent for reconciliation.
+        if (error instanceof NoGeneratedImage) await payment?.cancelRejected();
+        throw error;
+      });
+    const { grant, data } = await prepareMintGrant(imageBase64, mimeType, traits);
+    const response = { grant, traits, kitbashTraits, traitRarities, imageBase64, imageMimeType: mimeType };
+    if (payment) await payment.complete(response, data);
+    else await issueFreeGrant(grant, data);
+    return NextResponse.json(response);
+  } catch {
+    console.error("Kitbash generation failed");
     return NextResponse.json(
       { error: "Generation failed. Please try again." },
       { status: 500 }
     );
+  } finally {
+    await release?.();
   }
 }
 

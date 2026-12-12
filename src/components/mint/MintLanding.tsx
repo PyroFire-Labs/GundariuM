@@ -12,7 +12,10 @@ export function MintLanding() {
   const [generating, setGenerating] = useState(false);
   const [turnstileToken, setTurnstileToken] = useState<string | null>(null);
 
+  const [attempt, setAttempt] = useState(0);
+
   async function handleMint() {
+    if (!turnstileToken || generating) return;
     setGenerating(true);
     setFaction(selectedFaction);
     goTo("generating");
@@ -32,8 +35,8 @@ export function MintLanding() {
       const data = await res.json();
       setGenerationResult(data);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Generation failed");
       goTo("idle");
+      setError(err instanceof Error ? err.message : "Generation failed");
     } finally {
       setGenerating(false);
     }
@@ -90,19 +93,25 @@ export function MintLanding() {
       {/* Turnstile bot protection */}
       {process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY && (
         <Turnstile
+          key={attempt}
           siteKey={process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY}
           onSuccess={setTurnstileToken}
-          options={{ theme: "dark", size: "invisible" }}
+          onExpire={() => setTurnstileToken(null)}
+          onError={() => setTurnstileToken(null)}
+          options={{ theme: "dark", size: "invisible", action: "mint" }}
         />
       )}
 
-      {/* Mint button — Turnstile token is best-effort; server validates if
-          provided. We don't gate the button on iOS Farcaster webviews where
-          the invisible challenge is commonly blocked. Rate limiting + the
-          server-side token check still protect against bot abuse. */}
+      {!turnstileToken && (
+        process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY ? (
+          <button className="text-sm underline" onClick={() => setAttempt(n => n + 1)}>
+            Waiting for verification · Retry
+          </button>
+        ) : <p role="alert">Mint verification is temporarily unavailable.</p>
+      )}
       <button
         onClick={handleMint}
-        disabled={generating}
+        disabled={generating || !turnstileToken}
         className="px-8 py-4 bg-[var(--accent)] text-black font-[family-name:var(--font-orbitron)] font-bold text-lg rounded-xl hover:brightness-110 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
       >
         {generating ? "GENERATING..." : "MINT YOUR GUNDAR-FRAME"}

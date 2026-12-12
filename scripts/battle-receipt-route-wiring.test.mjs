@@ -46,6 +46,25 @@ test('actual POST does not even load Redis when worker is unconfigured', async t
   assert.deepEqual(await response.json(), { submitted: false, deliveryStatus: 'not_configured' });
   assert.equal(limiterLoads, 0); assert.equal(limiter.length, 0); assert.equal(calls.length, 0);
 });
+test('public Arena disables federation even when private mode and a worker are configured', async t => {
+  const { calls, limiter } = setup(t);
+  const publicMode = process.env.GUNDARIUM_PUBLIC_DEMO;
+  const privateMode = process.env.GUNDARIUM_PRIVATE_PLAYTEST;
+  process.env.GUNDARIUM_PUBLIC_DEMO = '1';
+  process.env.GUNDARIUM_PRIVATE_PLAYTEST = '1';
+  t.after(() => {
+    if (publicMode === undefined) delete process.env.GUNDARIUM_PUBLIC_DEMO;
+    else process.env.GUNDARIUM_PUBLIC_DEMO = publicMode;
+    if (privateMode === undefined) delete process.env.GUNDARIUM_PRIVATE_PLAYTEST;
+    else process.env.GUNDARIUM_PRIVATE_PLAYTEST = privateMode;
+  });
+
+  const response = await POST(request());
+  assert.equal(response.status, 503);
+  assert.deepEqual(await response.json(), { submitted: false, deliveryStatus: 'not_configured' });
+  assert.equal(limiter.length, 0);
+  assert.equal(calls.length, 0);
+});
 test('actual POST exports a validated bundle using unchanged replay and hash functions', async t => {
   const { calls, limiter } = setup(t);
   const response = await POST(request()); const outcome = await response.json();

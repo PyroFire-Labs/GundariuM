@@ -1,46 +1,40 @@
 "use client";
 
-import { useState, useEffect } from "react";
-import { useAccount, useAccountEffect, useConnect, useConnectors, useDisconnect } from "wagmi";
-import { useSiweSignIn } from "@/lib/hooks/useSiweSignIn";
-import { useSiweSession } from "@/lib/hooks/useSiweSession";
+import { useState, useSyncExternalStore } from "react";
+import { useAccount, useConnect, useConnectors, useDisconnect } from "wagmi";
+import { useWalletSession } from "@/components/providers/WalletSessionProvider";
 import { connectRegisteredWallet, selectRegisteredWallets } from "@/lib/walletAuthCore";
 import { WalletAuthStatus } from "@/components/wallet/WalletAuthStatus";
 
-export function ConnectButton() {
-  const { address, isConnected, connector } = useAccount();
+const subscribeToHydration = () => () => {};
+const clientSnapshot = () => true;
+const serverSnapshot = () => false;
+
+export function ConnectButton({ connectOnly = false }: { connectOnly?: boolean } = {}) {
+  const { address, isConnected } = useAccount();
   const { connectAsync, isPending: connecting } = useConnect();
   const connectors = useConnectors();
   const { disconnect } = useDisconnect();
-  const [mounted, setMounted] = useState(false);
+  const mounted = useSyncExternalStore(subscribeToHydration, clientSnapshot, serverSnapshot);
   const [showChooser, setShowChooser] = useState(false);
   const [connectionError, setConnectionError] = useState<string | null>(null);
-  const { isSignedIn, loading: sessionLoading, refresh: refreshSession, error: sessionError } = useSiweSession();
-  const { signIn, phase: siwePhase, error: siweError, cancel: cancelSignIn } = useSiweSignIn(refreshSession);
+  const { isSignedIn, loading: sessionLoading, error: sessionError, signOutError, signIn: signInState } = useWalletSession();
+  const { signIn, phase: siwePhase, error: siweError, cancel: cancelSignIn } = signInState;
   const choices = selectRegisteredWallets(connectors);
+  const options = [
+    ...choices.other.map((registered) => ({
+      label: registered.id === "injected" ? "Browser Wallet" :
+        registered.id === "walletConnect" ? "WalletConnect QR" : registered.name,
+      connector: registered,
+    })),
+    ...(choices.coinbase ? [{ label: "Coinbase / Base Account", connector: choices.coinbase }] : []),
+  ];
 
-  useAccountEffect({
-    onDisconnect() {
-      cancelSignIn();
-      void (async () => {
-        try {
-          const response = await fetch("/api/auth/logout", { method: "POST", credentials: "same-origin" });
-          if (!response.ok) throw new Error();
-          await refreshSession();
-        } catch {
-          setConnectionError("Unable to refresh sign-out status. Please try again.");
-        }
-      })();
-    },
-  });
-
-  useEffect(() => setMounted(true), []);
-
-  const isFarcaster = connector?.id === "farcaster";
-  const needsSignIn = isConnected && !isFarcaster && !isSignedIn && !sessionLoading;
-  const signingIn =
+  const needsSignIn = !connectOnly && isConnected && !isSignedIn && !sessionLoading;
+  const signingIn = !connectOnly && (
     siwePhase === "requesting-nonce" || siwePhase === "signing" ||
-    siwePhase === "verifying" || siwePhase === "refreshing-session";
+    siwePhase === "verifying" || siwePhase === "refreshing-session"
+  );
 
   const handleDisconnect = () => {
     cancelSignIn();
@@ -58,7 +52,7 @@ export function ConnectButton() {
     try {
       await connectRegisteredWallet(selected, connectors, (registered) => connectAsync({ connector: registered }));
       setShowChooser(false);
-      await signIn();
+      if (!connectOnly) await signIn();
     } catch (error) {
       setConnectionError(error instanceof Error ? error.message : "Wallet connection failed. Please try again.");
     }
@@ -66,7 +60,7 @@ export function ConnectButton() {
 
   const status = (
     <WalletAuthStatus
-      error={connectionError ?? siweError ?? sessionError}
+      error={connectionError ?? (connectOnly ? null : siweError ?? sessionError ?? signOutError)}
       pending={connecting ? "Connecting wallet…" : signingIn ? (
         siwePhase === "refreshing-session" ? "Confirming signed-in session…" : "Signing in…"
       ) : null}
@@ -116,17 +110,9 @@ export function ConnectButton() {
       </div>
       {showChooser ? (
         <div className="flex flex-wrap gap-2" role="group" aria-label="Wallet connections">
-          {[
-            {
-              label: "Browser Wallet",
-              connector: choices.other.find((registered) => registered.id === "injected") ??
-                choices.other.find((registered) => registered.type === "injected"),
-            },
-            { label: "WalletConnect QR", connector: choices.other.find((registered) => registered.id === "walletConnect") },
-            { label: "Coinbase / Base Account", connector: choices.coinbase },
-          ].map((option) => (
+          {options.map((option) => (
             <button
-              key={option.label}
+              key={option.connector.uid}
               type="button"
               disabled={connecting || signingIn}
               onClick={() => handleConnect(option.connector)}

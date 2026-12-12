@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { persist, createJSONStorage } from "zustand/middleware";
+import { isHash, type Hash } from "viem";
 import type { TraitSet, KitbashTraits, TraitRarity } from "@/types/nft";
 
 export type MintStep =
@@ -25,6 +26,11 @@ export interface PendingReroll {
   chainId: number;
 }
 
+interface MintReceipt {
+  hash: Hash;
+  chainId: number;
+}
+
 interface MintState {
   step: MintStep;
   faction: string | null;
@@ -33,11 +39,13 @@ interface MintState {
   traits: TraitSet | null;
   fallbackName: string | null;
   customName: string;
+  grant: string | null;
   generatedImageBase64: string | null;
   generatedImageMimeType: string | null;
   imageIpfsHash: string | null;
   metadataUri: string | null;
   mintedTokenId: bigint | null;
+  mintReceipt: MintReceipt | null;
   error: string | null;
   // A reroll() burn that is confirmed on-chain but whose generation hasn't
   // succeeded yet. Lives here rather than in useReroll's local state because
@@ -45,6 +53,7 @@ interface MintState {
   // failure) followed by a reload would otherwise strand a real 60,000 GNRM
   // burn with no way to redeem it.
   pendingReroll: PendingReroll | null;
+  paidPreview: PendingReroll | null;
 
   // Actions
   setFaction: (faction: string | null) => void;
@@ -52,14 +61,16 @@ interface MintState {
     traits: TraitSet;
     kitbashTraits: KitbashTraits;
     traitRarities: Record<string, TraitRarity>;
+    grant: string;
     imageBase64: string;
     imageMimeType: string;
+    paidPreview?: PendingReroll;
   }) => void;
   setTraits: (traits: TraitSet) => void;
   setCustomName: (name: string) => void;
   setImageIpfsHash: (hash: string) => void;
   setMetadataUri: (uri: string) => void;
-  setMintedTokenId: (id: bigint) => void;
+  completeMint: (mint: MintReceipt & { tokenId: bigint }) => void;
   setError: (error: string | null) => void;
   setPendingReroll: (pending: PendingReroll | null) => void;
   goTo: (step: MintStep) => void;
@@ -74,16 +85,19 @@ const initialState = {
   traits: null,
   fallbackName: null,
   customName: "",
+  grant: null,
   generatedImageBase64: null,
   generatedImageMimeType: null,
   imageIpfsHash: null,
   metadataUri: null,
   mintedTokenId: null,
+  mintReceipt: null,
   error: null,
   pendingReroll: null as PendingReroll | null,
+  paidPreview: null as PendingReroll | null,
 };
 
-// Some mobile-wallet flows (Farcaster mini-app, deep-linking wallet apps)
+// Some mobile wallets
 // reload the parent page when the wallet UI dismisses after a transaction
 // approval. Without persistence the in-memory Zustand store reset to
 // `initialState` after the reload, dropping the user back onto the faction
@@ -99,17 +113,22 @@ export const useMintStore = create<MintState>()(
       ...initialState,
       setFaction: (faction) => set({ faction }),
       setGenerationResult: (result) =>
-        set({
+        set((state) => ({
+          paidPreview: result.paidPreview ?? null,
+          pendingReroll: result.paidPreview?.hash === state.pendingReroll?.hash ? null : state.pendingReroll,
           traits: result.traits,
           fallbackName: result.traits.name,
           customName: "",
           kitbashTraits: result.kitbashTraits,
           traitRarities: result.traitRarities,
+          grant: result.grant,
+          imageIpfsHash: null,
+          metadataUri: null,
           generatedImageBase64: result.imageBase64,
           generatedImageMimeType: result.imageMimeType,
           step: "reveal",
           error: null,
-        }),
+        })),
       setTraits: (traits) => set({ traits }),
       setCustomName: (name) =>
         set((state) => {
@@ -122,16 +141,16 @@ export const useMintStore = create<MintState>()(
         }),
       setImageIpfsHash: (hash) => set({ imageIpfsHash: hash }),
       setMetadataUri: (uri) => set({ metadataUri: uri }),
-      setMintedTokenId: (id) => set({ mintedTokenId: id }),
+      completeMint: ({ tokenId, hash, chainId }) => set({
+        mintedTokenId: tokenId,
+        mintReceipt: { hash, chainId },
+        step: "success",
+        error: null,
+      }),
       setError: (error) => set({ error }),
       setPendingReroll: (pending) => set({ pendingReroll: pending }),
       goTo: (step) => set({ step, error: null }),
-      // Deliberately preserves `pendingReroll`. An unredeemed burn is real
-      // money the user has already spent; restarting the mint flow must not
-      // forfeit it. useReroll clears it in exactly two places, both of which
-      // mean the burn is provably gone: a generation POST the server answered
-      // 200 to (the payment is spent), and a verification failure whose reason
-      // proves the hash can never be redeemed (see isTerminalRerollReason).
+      // An outstanding burn must survive a fresh start.
       reset: () =>
         set((state) => ({
           ...initialState,
@@ -156,7 +175,10 @@ export const useMintStore = create<MintState>()(
       // as a string for JSON-safety; `merge` below converts it back.
       partialize: (state) =>
         ({
-          step: state.step,
+          // The grant and image stay in memory. After a reload, an unpinned
+          // paid preview can be retrieved with another signature on the same hash.
+          step: state.step === "generating" ? "idle"
+            : state.step === "confirming" && !state.metadataUri && state.paidPreview ? "reveal" : state.step,
           faction: state.faction,
           kitbashTraits: state.kitbashTraits,
           traitRarities: state.traitRarities,
@@ -165,8 +187,8 @@ export const useMintStore = create<MintState>()(
           customName: state.customName,
           imageIpfsHash: state.imageIpfsHash,
           metadataUri: state.metadataUri,
-          // Persisted deliberately — surviving a reload is the entire point.
-          pendingReroll: state.pendingReroll,
+          pendingReroll: state.pendingReroll ?? (state.metadataUri ? null : state.paidPreview),
+          mintReceipt: state.mintReceipt,
           mintedTokenId:
             state.mintedTokenId !== null
               ? state.mintedTokenId.toString()
@@ -188,12 +210,16 @@ export const useMintStore = create<MintState>()(
         return state;
       },
       merge: (persistedState, currentState) => {
-        const persisted = (persistedState ?? {}) as Partial<MintState> & {
+        const persisted = (persistedState ?? {}) as Omit<Partial<MintState>, "mintedTokenId"> & {
           mintedTokenId?: string | null;
         };
         return {
           ...currentState,
           ...persisted,
+          mintReceipt: persisted.mintReceipt &&
+            isHash(persisted.mintReceipt.hash) &&
+            Number.isSafeInteger(persisted.mintReceipt.chainId)
+            ? persisted.mintReceipt : null,
           mintedTokenId:
             persisted.mintedTokenId != null && persisted.mintedTokenId !== ""
               ? BigInt(persisted.mintedTokenId)

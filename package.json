@@ -13,7 +13,6 @@
   "dependencies": {
     "@anthropic-ai/sdk": "^0.78.0",
     "@base-org/account": "^2.5.7",
-    "@farcaster/miniapp-sdk": "^0.2.3",
     "@google/genai": "^1.49.0",
     "@google/model-viewer": "^4.1.0",
     "@marsidev/react-turnstile": "^1.5.0",
@@ -27,17 +26,19 @@
     "framer-motion": "^12.35.0",
     "fuse.js": "^7.1.0",
     "lucide-react": "^1.14.0",
-    "next": "16.1.6",
+    "next": "16.5.1",
     "openai": "7.63.0",
     "ox": "^0.14.20",
     "pinata": "^2.5.5",
-    "react": "19.2.3",
-    "react-dom": "19.2.3",
+    "react": "19.2.9",
+    "react-dom": "19.2.9",
     "react-dropzone": "^15.0.0",
+    "sharp": "0.35.6",
     "svix": "^2.10.0",
     "tailwind-merge": "^3.5.0",
     "viem": "^2.46.3",
-    "wagmi": "^3.5.0"
+    "wagmi": "^3.5.0",
+    "zod": "4.6.7"
   },
   "devDependencies": {
     "@dreamloops/runtime": "file:vendor/dreamloops-runtime",
@@ -47,8 +48,19 @@
     "@types/react-dom": "^19",
     "babel-plugin-react-compiler": "1.0.0",
     "eslint": "^9",
-    "eslint-config-next": "16.1.6",
+    "eslint-config-next": "16.5.1",
     "tailwindcss": "^4",
     "typescript": "^5"
+  },
+  "overrides": {
+    "@base-org/account": {
+      "@coinbase/cdp-sdk": "1.64.1"
+    },
+    "@metamask/utils": {
+      "uuid": "11.1.1"
+    },
+    "@reown/appkit-wallet": {
+      "zod": "4.6.7"
+    }
   }
 }

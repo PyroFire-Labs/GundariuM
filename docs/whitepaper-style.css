@@ -53,6 +53,9 @@ td {
 tr:nth-child(even) td {
   background: #f0f0f8;
 }
+tr, blockquote {
+  break-inside: avoid;
+}
 blockquote {
   border-left: 3px solid #d4a017;
   padding-left: 12px;

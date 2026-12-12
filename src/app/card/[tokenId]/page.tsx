@@ -5,7 +5,7 @@ import { createPublicClient, http } from "viem";
 import { base } from "viem/chains";
 import { GUNPLA_CARD_ABI } from "@/lib/contracts/abis/GunplaCard";
 import { getContracts } from "@/lib/contracts/addresses";
-import { ipfsToHttp } from "@/lib/ipfs";
+import { loadCardArtwork } from "@/lib/cardArtwork";
 import type { GunplaCardMetadata } from "@/types/nft";
 import { Model3DViewer } from "@/components/card/Model3DViewer";
 
@@ -42,13 +42,7 @@ const fetchCard = cache(
         args: [id],
       })) as string;
 
-      const metadataUrl = ipfsToHttp(tokenUri);
-      const res = await fetch(metadataUrl, { next: { revalidate: 3600 } });
-      if (!res.ok) return null;
-
-      const metadata = (await res.json()) as GunplaCardMetadata;
-      const imageUrl = ipfsToHttp(metadata.image);
-      return { metadata, imageUrl };
+      return await loadCardArtwork(tokenUri, "card");
     } catch {
       return null;
     }
@@ -67,21 +61,6 @@ export async function generateMetadata({ params }: PageProps): Promise<Metadata>
   const title = `${metadata.name} — GundariuM`;
   const ogImageUrl = `${SITE_URL}/api/og/card/${tokenId}`;
 
-  const miniAppEmbed = {
-    version: "1",
-    imageUrl: ogImageUrl,
-    button: {
-      title: "View on GundariuM",
-      action: {
-        type: "launch_frame",
-        name: "GundariuM",
-        url: `${SITE_URL}/card/${tokenId}`,
-        splashImageUrl: `${SITE_URL}/icon.png`,
-        splashBackgroundColor: "#080c14",
-      },
-    },
-  };
-
   return {
     title,
     description: metadata.description,
@@ -96,9 +75,6 @@ export async function generateMetadata({ params }: PageProps): Promise<Metadata>
       title,
       description: metadata.description,
       images: [ogImageUrl],
-    },
-    other: {
-      "fc:miniapp": JSON.stringify(miniAppEmbed),
     },
   };
 }

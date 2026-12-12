@@ -24,7 +24,7 @@ export interface LeaderboardEntry {
   mintedCount: number;
   runnerName: string | null;
   pfpUrl: string | null;
-  farcasterUsername: string | null;
+  identitySource?: "basename" | "ens";
 }
 
 export interface LeaderboardCache {
@@ -35,8 +35,8 @@ export interface LeaderboardCache {
 export async function getLeaderboardCache(): Promise<LeaderboardCache | null> {
   try {
     return (await redis.get<LeaderboardCache>(CACHE_KEY)) ?? null;
-  } catch (err) {
-    console.error("getLeaderboardCache failed:", err);
+  } catch {
+    console.error("getLeaderboardCache failed");
     return null;
   }
 }
@@ -48,8 +48,8 @@ export async function setLeaderboardCache(cache: LeaderboardCache): Promise<void
 export async function getKnownParticipants(): Promise<string[]> {
   try {
     return (await redis.smembers(PARTICIPANTS_KEY)) ?? [];
-  } catch (err) {
-    console.error("getKnownParticipants failed:", err);
+  } catch {
+    console.error("getKnownParticipants failed");
     return [];
   }
 }
@@ -63,8 +63,8 @@ export async function getLastScannedBlock(): Promise<bigint | null> {
   try {
     const value = await redis.get<string>(LAST_SCANNED_BLOCK_KEY);
     return value ? BigInt(value) : null;
-  } catch (err) {
-    console.error("getLastScannedBlock failed:", err);
+  } catch {
+    console.error("getLastScannedBlock failed");
     return null;
   }
 }

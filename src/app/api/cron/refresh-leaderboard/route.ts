@@ -23,7 +23,7 @@ import { base } from "viem/chains";
 import { DAILY_CHECKIN_ABI } from "@/lib/contracts/abis/DailyCheckIn";
 import { GUNPLA_CARD_ABI } from "@/lib/contracts/abis/GunplaCard";
 import { getContracts, isPlaceholder } from "@/lib/contracts/addresses";
-import { lookupFarcasterByAddresses } from "@/lib/neynar";
+import { lookupRunnerIdentity } from "@/lib/runnerIdentity";
 import { getExpHistoryTotals } from "@/lib/expHistoryScan";
 import {
   getKnownParticipants,
@@ -119,10 +119,10 @@ export async function GET(req: Request) {
 
   try {
     return await runLeaderboardRefresh();
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    console.error("refresh-leaderboard: unhandled error:", err);
-    await sendAlert(`⛔ <b>Leaderboard cron crashed</b>\n<code>${msg}</code>`);
+  } catch {
+    const incident = crypto.randomUUID();
+    console.error("Leaderboard refresh failed", { incident });
+    await sendAlert(`⛔ Leaderboard refresh failed. Incident ${incident}`);
     return NextResponse.json({ error: "Internal error" }, { status: 500 });
   }
 }
@@ -280,22 +280,19 @@ async function runLeaderboardRefresh() {
     });
     console.error("refresh-leaderboard: 0 ranked despite non-empty population", detail);
     await sendAlert(
-      `⚠️ <b>Leaderboard empty</b> — ${population.length} wallets read, 0 scored\n<code>${detail}</code>`
+      `⚠️ Leaderboard empty — ${population.length} wallets read, 0 scored\n${detail}`
     );
   }
 
-  // 5. Resolve Farcaster identity for just the top N, in one batched call.
-  const profiles = await lookupFarcasterByAddresses(ranked.map((e) => e.address));
-
-  const entries: LeaderboardEntry[] = ranked.map((e) => {
-    const profile = profiles.get(e.address);
+  const entries: LeaderboardEntry[] = await Promise.all(ranked.map(async (entry) => {
+    const identity = await lookupRunnerIdentity(entry.address);
     return {
-      ...e,
-      runnerName: profile?.runnerName ?? null,
-      pfpUrl: profile?.pfpUrl ?? null,
-      farcasterUsername: profile?.farcasterUsername ?? null,
+      ...entry,
+      runnerName: identity?.runnerName ?? null,
+      pfpUrl: identity?.pfpUrl ?? null,
+      identitySource: identity?.source,
     };
-  });
+  }));
 
   await setLeaderboardCache({ entries, updatedAt: Date.now() });
 

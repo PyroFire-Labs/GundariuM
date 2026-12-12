@@ -8,10 +8,11 @@ import {
   useAccount,
   useReadContract,
 } from "wagmi";
-import { erc20Abi } from "viem";
+import { erc20Abi, erc721Abi, isAddressEqual, parseEventLogs, zeroAddress, type Address, type TransactionReceipt } from "viem";
 import { GUNPLA_CARD_ABI } from "@/lib/contracts/abis/GunplaCard";
 import { getContracts } from "@/lib/contracts/addresses";
 import { createGuardedWrite } from "@/lib/contracts/guardedWrite";
+import { usePublicMintTerms } from "@/lib/contracts/hooks/usePublicMintTerms";
 import type { TraitSet, ArmorType } from "@/types/nft";
 import { rarityToIndex } from "@/types/nft";
 
@@ -32,8 +33,18 @@ const ARMOR_TYPE_MAP: Record<ArmorType, number> = {
   "Luna Titanium": 5,
 };
 
-const TRANSFER_SIG =
-  "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef";
+function confirmedMintFromReceipt(receipt: TransactionReceipt, card: Address, recipient: Address) {
+  if (receipt.status === "reverted") {
+    throw new Error("Mint transaction reverted on-chain. Please try again.");
+  }
+  const transfer = parseEventLogs({ abi: erc721Abi, eventName: "Transfer", logs: receipt.logs }).find(
+    ({ address, args }) => isAddressEqual(address, card) && args.from === zeroAddress && isAddressEqual(args.to, recipient)
+  );
+  if (!transfer) {
+    throw new Error(`Check transaction ${receipt.transactionHash} in your wallet before minting again.`);
+  }
+  return { tokenId: transfer.args.tokenId, hash: receipt.transactionHash };
+}
 
 // Streme's stGNRM receipt token (Base mainnet) — mirrors the STGNRM constant
 // checked on-chain by GunplaCard.mintCardAutoVip.
@@ -67,9 +78,14 @@ function traitsToOnchain(traits: TraitSet) {
 export function useMint() {
   const [phase, setPhase] = useState<MintPhase>("idle");
   const [error, setError] = useState<string | null>(null);
+  const [approval, setApproval] = useState<{
+    address: `0x${string}`;
+    chainId: number;
+    amount: bigint;
+  } | null>(null);
 
   const chainId = useChainId();
-  const publicClient = usePublicClient();
+  const publicClient = usePublicClient({ chainId });
   const { writeContractAsync } = useWriteContract();
 
   let contracts: ReturnType<typeof getContracts> | null = null;
@@ -79,26 +95,14 @@ export function useMint() {
     // unsupported chain — contracts will be null
   }
 
-  const usdcAddress = process.env
-    .NEXT_PUBLIC_USDC_ADDRESS as `0x${string}`;
-
   const account = useAccount();
   const guardedWrite = createGuardedWrite(account, chainId, writeContractAsync);
+  const { mintPrice, currentPhase, publicTermsError, offerActive } = usePublicMintTerms(chainId);
 
-  const { data: mintPriceData } = useReadContract({
+  const { data: usdcAddress, isError: usdcError } = useReadContract({
     address: contracts?.gunplaCard,
     abi: GUNPLA_CARD_ABI,
-    functionName: "mintPriceUsdc",
-    query: { enabled: !!contracts },
-  });
-
-  // Fall back to the known constant (5 USDC, 6 decimals) if the read hasn't resolved yet
-  const mintPrice = mintPriceData ?? BigInt(5_000_000);
-
-  const { data: currentPhase } = useReadContract({
-    address: contracts?.gunplaCard,
-    abi: GUNPLA_CARD_ABI,
-    functionName: "mintPhase",
+    functionName: "usdc",
   });
 
   const { data: wlMintCount } = useReadContract({
@@ -114,18 +118,20 @@ export function useMint() {
     functionName: "whitelistMintCap",
   });
 
-  const { data: vipPrice } = useReadContract({
+  const { data: vipPrice, isError: vipPriceError } = useReadContract({
     address: contracts?.gunplaCard,
     abi: GUNPLA_CARD_ABI,
     functionName: "tierPrice",
     args: [1],
+    query: { refetchInterval: 30_000 },
   });
 
-  const { data: wlPrice } = useReadContract({
+  const { data: wlPrice, isError: wlPriceError } = useReadContract({
     address: contracts?.gunplaCard,
     abi: GUNPLA_CARD_ABI,
     functionName: "tierPrice",
     args: [2],
+    query: { refetchInterval: 30_000 },
   });
 
   const { data: ownedCardCount } = useReadContract({
@@ -150,18 +156,21 @@ export function useMint() {
   const isAutoVipEligible =
     (ownedCardCount ?? 0n) > 0n && (stgnrmBalance ?? 0n) > 0n;
 
-  const approveMint = async (priceOverride?: bigint) => {
-    if (!contracts) return;
+  const approveMint = async (amount: bigint) => {
+    if (!account.address || !contracts || !publicClient || !usdcAddress) return;
+    setApproval(null);
     try {
       setError(null);
       setPhase("approving");
       const hash = await guardedWrite({
+        account: account.address,
+        chainId,
         address: usdcAddress,
         abi: erc20Abi,
         functionName: "approve",
-        args: [contracts.gunplaCard, priceOverride ?? mintPrice],
+        args: [contracts.gunplaCard, amount],
       });
-      const receipt = await publicClient!.waitForTransactionReceipt({ hash });
+      const receipt = await publicClient.waitForTransactionReceipt({ hash });
       // waitForTransactionReceipt resolves normally on a revert too — it
       // doesn't throw. Without this check a reverted approve() still
       // showed "approved", letting the mint step proceed against an
@@ -171,6 +180,7 @@ export function useMint() {
         setPhase("error");
         return;
       }
+      setApproval({ address: account.address, chainId, amount });
       setPhase("approved");
     } catch (e) {
       setError(e instanceof Error ? e.message : "Approval failed");
@@ -181,41 +191,23 @@ export function useMint() {
   const executeMint = async (
     tokenUri: string,
     traits: TraitSet
-  ): Promise<bigint | null> => {
-    if (!account.address || !contracts) return null;
+  ) => {
+    if (!account.address || !contracts || !publicClient) return null;
     try {
       setPhase("minting");
       const hash = await guardedWrite({
+        account: account.address,
+        chainId,
         address: contracts.gunplaCard,
         abi: GUNPLA_CARD_ABI,
         functionName: "mintCard",
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         args: [account.address, tokenUri, traitsToOnchain(traits) as any],
       });
-      const receipt = await publicClient!.waitForTransactionReceipt({ hash });
-      // waitForTransactionReceipt resolves normally on a revert too — it
-      // doesn't throw. Without this check a reverted mint still showed
-      // "done" and returned null (a reverted tx emits no logs, so the
-      // Transfer lookup below always misses), which the reveal screen
-      // could easily read as "minted, but no tokenId" instead of "the
-      // mint never actually happened."
-      if (receipt.status === "reverted") {
-        setError("Mint transaction reverted on-chain — please try again");
-        setPhase("error");
-        return null;
-      }
+      const receipt = await publicClient.waitForTransactionReceipt({ hash });
+      const mint = confirmedMintFromReceipt(receipt, contracts.gunplaCard, account.address);
       setPhase("done");
-
-      // Parse tokenId from Transfer(from, to, tokenId) event
-      const transferLog = receipt.logs.find(
-        (log) =>
-          log.address.toLowerCase() === contracts!.gunplaCard.toLowerCase() &&
-          log.topics[0] === TRANSFER_SIG
-      );
-      if (transferLog?.topics[3]) {
-        return BigInt(transferLog.topics[3]);
-      }
-      return null;
+      return mint;
     } catch (e) {
       setError(e instanceof Error ? e.message : "Mint failed");
       setPhase("error");
@@ -228,36 +220,25 @@ export function useMint() {
     traits: TraitSet,
     tier: number,
     proof: `0x${string}`[]
-  ): Promise<bigint | null> {
-    if (!contracts || !publicClient) return null;
+  ) {
+    if (!account.address || !contracts || !publicClient) return null;
     setPhase("minting");
     setError(null);
     try {
       const onchainTraits = traitsToOnchain(traits);
       const hash = await guardedWrite({
+        account: account.address,
+        chainId,
         address: contracts.gunplaCard,
         abi: GUNPLA_CARD_ABI,
         functionName: "mintCardWhitelist",
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        args: [account.address!, tokenUri, onchainTraits as any, tier, proof],
+        args: [account.address, tokenUri, onchainTraits as any, tier, proof],
       });
       const receipt = await publicClient.waitForTransactionReceipt({ hash });
-      if (receipt.status === "reverted") {
-        setError("Mint transaction reverted on-chain — please try again");
-        setPhase("error");
-        return null;
-      }
-      const transferLog = receipt.logs.find(
-        (l) =>
-          l.address.toLowerCase() === contracts!.gunplaCard.toLowerCase() &&
-          l.topics[0] === TRANSFER_SIG
-      );
-      const tokenId =
-        transferLog && transferLog.topics[3]
-          ? BigInt(transferLog.topics[3])
-          : null;
+      const mint = confirmedMintFromReceipt(receipt, contracts.gunplaCard, account.address);
       setPhase("done");
-      return tokenId;
+      return mint;
     } catch (e: unknown) {
       const msg = e instanceof Error ? e.message : "Mint failed";
       setError(msg);
@@ -269,12 +250,14 @@ export function useMint() {
   const executeAutoVipMint = async (
     tokenUri: string,
     traits: TraitSet
-  ): Promise<bigint | null> => {
+  ) => {
     if (!account.address || !contracts) return null;
     try {
       setPhase("minting");
       setError(null);
       const hash = await guardedWrite({
+        account: account.address,
+        chainId,
         address: contracts.gunplaCard,
         abi: GUNPLA_CARD_ABI,
         functionName: "mintCardAutoVip",
@@ -282,22 +265,9 @@ export function useMint() {
         args: [account.address, tokenUri, traitsToOnchain(traits) as any],
       });
       const receipt = await publicClient!.waitForTransactionReceipt({ hash });
-      if (receipt.status === "reverted") {
-        setError("Mint transaction reverted on-chain — please try again");
-        setPhase("error");
-        return null;
-      }
+      const mint = confirmedMintFromReceipt(receipt, contracts.gunplaCard, account.address);
       setPhase("done");
-
-      const transferLog = receipt.logs.find(
-        (log) =>
-          log.address.toLowerCase() === contracts!.gunplaCard.toLowerCase() &&
-          log.topics[0] === TRANSFER_SIG
-      );
-      if (transferLog?.topics[3]) {
-        return BigInt(transferLog.topics[3]);
-      }
-      return null;
+      return mint;
     } catch (e) {
       setError(e instanceof Error ? e.message : "Mint failed");
       setPhase("error");
@@ -309,16 +279,22 @@ export function useMint() {
     phase,
     error,
     mintPrice,
-    contracts,
+    offerActive,
+    publicTermsError,
+    usdcAddress,
+    usdcError,
+    approval,
     approveMint,
     executeMint,
     executeWhitelistMint,
     executeAutoVipMint,
     isAutoVipEligible,
-    currentPhase: currentPhase as number | undefined,
+    currentPhase,
     whitelistMintCount: wlMintCount as bigint | undefined,
     whitelistMintCap: mintCap as bigint | undefined,
-    vipPrice: vipPrice as bigint | undefined,
-    wlPrice: wlPrice as bigint | undefined,
+    vipPrice,
+    vipPriceError,
+    wlPrice,
+    wlPriceError,
   };
 }

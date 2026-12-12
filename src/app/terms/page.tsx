@@ -36,7 +36,7 @@ export default function TermsOfService() {
         <section>
           <h2 className="font-[family-name:var(--font-orbitron)] text-lg text-[var(--foreground)] mb-3">3. Wallet and Blockchain Interactions</h2>
           <p>
-            The Service requires a compatible cryptocurrency wallet (e.g., MetaMask, WalletConnect, or Farcaster embedded wallet) to interact with the Base blockchain. You are solely responsible for:
+            The Service requires a compatible cryptocurrency wallet (e.g., MetaMask, Base Account, or WalletConnect) to interact with the Base blockchain. You are solely responsible for:
           </p>
           <ul className="list-disc pl-6 space-y-1">
             <li>Maintaining the security of your wallet and private keys</li>
@@ -83,7 +83,7 @@ export default function TermsOfService() {
             GNRM is a utility token used within the GundariuM ecosystem for staking, battle entry fees, and rewards. GNRM is not an investment, security, or financial instrument. We make no representations regarding the future value of GNRM tokens.
           </p>
           <p>
-            Staking GNRM is subject to the lock, unstaking, and reward-claiming rules of the third-party staking contract used (currently Streme.fun), which we do not control and cannot override.
+            Staking GNRM is subject to the lock, unstaking, and reward-claiming rules of the existing third-party GNRM staking contract on Base, which we do not control and cannot override.
           </p>
         </section>
 
@@ -169,7 +169,6 @@ export default function TermsOfService() {
           <ul className="list-disc pl-6 space-y-1">
             <li>Email: <a href="mailto:joshgrubbs@gundarium.xyz" className="text-[var(--accent)] hover:underline">joshgrubbs@gundarium.xyz</a></li>
             <li>X (Twitter): <a href="https://x.com/gundariumgame" target="_blank" rel="noopener noreferrer" className="text-[var(--accent)] hover:underline">@gundariumgame</a></li>
-            <li>Farcaster: through our official channel</li>
           </ul>
         </section>
       </div>

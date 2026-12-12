@@ -4,7 +4,7 @@ import { base } from "viem/chains";
 import { GUNPLA_CARD_ABI } from "@/lib/contracts/abis/GunplaCard";
 import { getContracts } from "@/lib/contracts/addresses";
 import { RARITY_PALETTES } from "@/lib/card/frame-config";
-import { ipfsToHttp } from "@/lib/ipfs";
+import { loadCardArtwork } from "@/lib/cardArtwork";
 import { rarityFromDisplayName } from "@/types/nft";
 import type { GunplaCardMetadata } from "@/types/nft";
 
@@ -43,11 +43,8 @@ export async function GET(_req: Request, { params }: RouteContext) {
       args: [id],
     })) as string;
 
-    const res = await fetch(ipfsToHttp(tokenUri), { next: { revalidate: 3600 } });
-    if (res.ok) {
-      metadata = (await res.json()) as GunplaCardMetadata;
-      imageUrl = ipfsToHttp(metadata.image);
-    }
+    const card = await loadCardArtwork(tokenUri, "card");
+    if (card) ({ metadata, imageUrl } = card);
   } catch {
     // fall through to 404
   }

@@ -12,16 +12,54 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 let sessionHarness;
 const hookTestUrl = new URL("../src/lib/hooks/useSiweSession.ts?hook-test", import.meta.url).href;
 const chooserTestUrl = new URL("../src/components/wallet/ConnectButton.tsx?chooser-test", import.meta.url).href;
+const tasksTestUrl = new URL("../src/app/tasks/page.tsx?tasks-test", import.meta.url).href;
+const checkInTestUrl = new URL("../src/lib/contracts/hooks/useDailyCheckIn.ts?check-in-test", import.meta.url).href;
 const chooserMocks = `data:text/javascript,${encodeURIComponent(`
   export const useState = (...args) => globalThis.__walletChooserHarness.useState(...args);
-  export const useEffect = () => {};
+  export const useSyncExternalStore = (_subscribe, getSnapshot) => getSnapshot();
   export const useAccount = () => ({isConnected: false});
-  export const useAccountEffect = () => {};
   export const useConnect = () => ({connectAsync: globalThis.__walletChooserHarness.connectAsync, isPending: false});
   export const useConnectors = () => globalThis.__walletChooserHarness.connectors;
   export const useDisconnect = () => ({disconnect: () => {}});
-  export const useSiweSignIn = () => ({signIn: globalThis.__walletChooserHarness.signIn, phase: 'idle', error: null, cancel: () => {}});
-  export const useSiweSession = () => ({isSignedIn: false, loading: false, refresh: async () => null, error: null});
+  export const useWalletSession = () => ({
+    isSignedIn: false, loading: false, error: null,
+    signIn: {signIn: globalThis.__walletChooserHarness.signIn, phase: 'idle', error: null, cancel: () => {}},
+  });
+`)}`;
+const tasksMocks = `data:text/javascript,${encodeURIComponent(`
+  export const useAccount = () => globalThis.__walletTasksHarness.account;
+  const unexpected = () => { throw new Error("Task queries can run only inside WalletTasks."); };
+  export const useChainId = unexpected;
+  export const useCollection = unexpected;
+  export const useDailyCheckIn = unexpected;
+  export const useExpHistory = unexpected;
+  export const XDossierReward = unexpected;
+  export default function Link() {}
+`)}`;
+const checkInMocks = `data:text/javascript,${encodeURIComponent(`
+  const harness = () => globalThis.__dailyCheckInHarness;
+  export const useState = (initial) => [initial, () => {}];
+  export const useAccount = () => harness().account;
+  export const useReadContract = (input) => {
+    harness().calls.push(["read", input]);
+    return { refetch: async () => { harness().calls.push(["refetch"]); } };
+  };
+  export const usePublicClient = (input) => ({
+    waitForTransactionReceipt: async () => {
+      harness().calls.push(["receipt", input]);
+      return { status: "success" };
+    },
+  });
+  export const useSwitchChain = () => ({
+    switchChainAsync: async (input) => { harness().calls.push(["switch", input]); },
+    isPending: false,
+  });
+  export const useWriteContract = () => ({
+    writeContractAsync: async (input) => {
+      harness().calls.push(["write", input]);
+      return "0x1234";
+    },
+  });
 `)}`;
 const hookMocks = `data:text/javascript,${encodeURIComponent(`
   export const useState = (...args) => globalThis.__walletSessionHarness.useState(...args);
@@ -33,8 +71,17 @@ const hookMocks = `data:text/javascript,${encodeURIComponent(`
 
 registerHooks({
   resolve(specifier, context, nextResolve) {
-    if (context.parentURL === chooserTestUrl && ["react", "wagmi", "@/lib/hooks/useSiweSignIn", "@/lib/hooks/useSiweSession"].includes(specifier)) {
+    if (context.parentURL === chooserTestUrl && ["react", "wagmi", "@/components/providers/WalletSessionProvider"].includes(specifier)) {
       return { url: chooserMocks, shortCircuit: true };
+    }
+    if (context.parentURL === tasksTestUrl && (
+      ["next/link", "wagmi", "@/components/tasks/XDossierReward"].includes(specifier) ||
+      specifier.startsWith("@/lib/contracts/hooks/")
+    )) {
+      return { url: tasksMocks, shortCircuit: true };
+    }
+    if (context.parentURL === checkInTestUrl && ["react", "wagmi"].includes(specifier)) {
+      return { url: checkInMocks, shortCircuit: true };
     }
     if (context.parentURL === hookTestUrl && ["react", "wagmi"].includes(specifier)) {
       return { url: hookMocks, shortCircuit: true };
@@ -65,6 +112,7 @@ const {
 } = await import("../src/lib/walletAuthCore.ts");
 const { WalletAuthStatus } = await import("../src/components/wallet/WalletAuthStatus.tsx");
 const { ConnectButton } = await import("../src/components/wallet/ConnectButton.tsx");
+const { WalletSessionProvider } = await import("../src/components/providers/WalletSessionProvider.tsx");
 const ADDRESS = "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const OTHER = "0x2222222222222222222222222222222222222222";
 const json = (value, status = 200) => Response.json(value, { status });
@@ -96,7 +144,7 @@ test("wallet choices select registered Coinbase, injected and WalletConnect inst
   const base = { id: "baseAccount", type: "baseAccount", name: "Base Account" };
   const injected = { id: "injected", type: "injected", name: "Browser wallet" };
   const wc = { id: "walletConnect", type: "walletConnect", name: "WalletConnect" };
-  const registered = [{ id: "farcaster", type: "farcaster" }, base, injected, wc];
+  const registered = [base, injected, wc];
   const choices = selectRegisteredWallets(registered);
   assert.equal(choices.coinbase, base);
   assert.deepEqual(choices.other, [injected, wc]);
@@ -214,17 +262,19 @@ test("every authentication error is rendered visibly and escaped", () => {
 test("wallet button initially renders CONNECT with its chooser closed", () => {
   const config = createConfig({ chains: [base], connectors: [], transports: { [base.id]: http("https://rpc.invalid") } });
   const html = renderToStaticMarkup(createElement(WagmiProvider, { config, reconnectOnMount: false },
-    createElement(QueryClientProvider, { client: new QueryClient() }, createElement(ConnectButton))));
+    createElement(QueryClientProvider, { client: new QueryClient() },
+      createElement(WalletSessionProvider, null, createElement(ConnectButton)))));
   assert.match(html, />CONNECT<\/button>/);
   assert.match(html, /aria-expanded="false"/);
   assert.doesNotMatch(html, /Browser Wallet|WalletConnect QR|Coinbase \/ Base Account/);
 });
 
-test("CONNECT opens the chooser without connecting; each choice uses its registered connector and SIWE", async () => {
+test("the wallet chooser connects each registered wallet and skips SIWE on connection-only pages", async () => {
   const connectors = [
     { id: "baseAccount", type: "baseAccount", uid: "base" },
     { id: "injected", type: "injected", uid: "browser" },
     { id: "walletConnect", type: "walletConnect", uid: "qr" },
+    { id: "io.synthetic.wallet", type: "injected", uid: "discovered", name: "Discovered wallet" },
   ];
   const { ConnectButton: Chooser } = await import(chooserTestUrl);
   const buttons = (node) => {
@@ -235,11 +285,14 @@ test("CONNECT opens the chooser without connecting; each choice uses its registe
     ];
   };
   try {
-    for (const [label, connector] of [
+    const choices = [
       ["Browser Wallet", connectors[1]],
       ["WalletConnect QR", connectors[2]],
+      ["Discovered wallet", connectors[3]],
       ["Coinbase / Base Account", connectors[0]],
-    ]) {
+    ];
+    for (const [connectOnly, [label, connector]] of [false, true].flatMap((setting) =>
+      choices.map((choice) => [setting, choice]))) {
       const slots = [];
       const calls = [];
       let cursor = 0;
@@ -247,23 +300,22 @@ test("CONNECT opens the chooser without connecting; each choice uses its registe
         connectors,
         useState(initial) {
           const index = cursor++;
-          if (!(index in slots)) slots[index] = index === 0 ? true : initial;
+          if (!(index in slots)) slots[index] = initial;
           return [slots[index], (value) => { slots[index] = typeof value === "function" ? value(slots[index]) : value; }];
         },
         connectAsync: async ({ connector }) => { calls.push(connector); },
         signIn: async () => { calls.push("siwe"); return true; },
       };
-      const render = () => { cursor = 0; return Chooser(); };
+      const render = () => { cursor = 0; return Chooser({ connectOnly }); };
       const initial = buttons(render());
       assert.equal(initial.length, 1);
       assert.equal(initial[0].props.children, "CONNECT");
       initial[0].props.onClick();
       assert.deepEqual(calls, []);
       const open = buttons(render());
-      assert.deepEqual(open.map((button) => button.props.children), ["CONNECT", "Browser Wallet", "WalletConnect QR", "Coinbase / Base Account"]);
+      assert.deepEqual(open.map((button) => button.props.children), ["CONNECT", ...choices.map(([name]) => name)]);
       await open.find((button) => button.props.children === label).props.onClick();
-      assert.equal(calls[0], connector);
-      assert.equal(calls[1], "siwe");
+      assert.deepEqual(calls, connectOnly ? [connector] : [connector, "siwe"]);
       assert.equal(buttons(render()).length, 1);
     }
   } finally {
@@ -307,5 +359,52 @@ test("session hook clears loading after the active refresh is cancelled", async 
   } finally {
     globalThis.fetch = originalFetch;
     delete globalThis.__walletSessionHarness;
+  }
+});
+
+test("daily tasks open for a connected wallet and remount for a different wallet", async () => {
+  const { default: TasksPage } = await import(tasksTestUrl);
+  const state = { account: { isConnected: false } };
+  globalThis.__walletTasksHarness = state;
+
+  try {
+    const disconnected = TasksPage();
+    assert.equal(disconnected.props.children[2].props.connectOnly, true);
+    state.account = { address: ADDRESS, isConnected: false };
+    assert.equal(TasksPage().type, "main");
+    state.account.isConnected = true;
+    assert.equal(TasksPage().props.address, ADDRESS);
+    assert.equal(TasksPage().key, ADDRESS);
+    state.account.address = OTHER;
+    assert.equal(TasksPage().props.address, OTHER);
+    assert.equal(TasksPage().key, OTHER);
+  } finally {
+    delete globalThis.__walletTasksHarness;
+  }
+});
+
+test("check-in uses the configured Base network and sends only a contract transaction from the connected account", async () => {
+  const { useDailyCheckIn } = await import(checkInTestUrl);
+  const { TARGET_CHAIN_ID } = await import("../src/lib/targetChain.ts");
+  const harness = { account: { address: ADDRESS, isConnected: true, chainId: 1 }, calls: [] };
+  globalThis.__dailyCheckInHarness = harness;
+
+  try {
+    const wrongNetwork = useDailyCheckIn();
+    assert.equal(wrongNetwork.wrongChain, true);
+    assert.equal(harness.calls[0][1].chainId, TARGET_CHAIN_ID);
+    await wrongNetwork.checkIn();
+    assert.deepEqual(harness.calls.slice(1), [["switch", { chainId: TARGET_CHAIN_ID }]]);
+
+    harness.account.chainId = TARGET_CHAIN_ID;
+    harness.calls.length = 0;
+    await useDailyCheckIn().checkIn();
+    assert.deepEqual(harness.calls.map(([call]) => call), ["read", "write", "receipt", "refetch"]);
+    const [, write] = harness.calls[1];
+    assert.equal(write.functionName, "checkIn");
+    assert.equal(write.account, ADDRESS);
+    assert.equal(write.chainId, TARGET_CHAIN_ID);
+  } finally {
+    delete globalThis.__dailyCheckInHarness;
   }
 });

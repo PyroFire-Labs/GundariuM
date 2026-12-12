@@ -61,8 +61,8 @@ export async function getSessionAddress(
   try {
     const data = await redis.get<SessionData>(sessionKey(sessionId));
     return data?.address ?? null;
-  } catch (err) {
-    console.error(`getSessionAddress failed for session ${sessionId}:`, err);
+  } catch {
+    console.error("Session storage read failed", { incident: crypto.randomUUID() });
     return null;
   }
 }

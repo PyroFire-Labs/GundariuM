@@ -10,7 +10,7 @@ interface CollectionCardProps {
   card: OwnedCard;
   /**
    * Wallet that owns this collection. Used by CardFrame to resolve the
-   * Runner identity from Farcaster / custom profile. The collection page
+   * Runner identity from a wallet profile. The collection page
    * passes its connected-wallet address down to every card.
    */
   ownerAddress?: string | null;

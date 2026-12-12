@@ -1,33 +1,20 @@
-import { createHmac } from "crypto";
+import { createHmac, timingSafeEqual } from "node:crypto";
 import { sendAlert } from "@/lib/alert";
+import { boundedJson } from "@/lib/boundedJson";
 
 export async function POST(req: Request) {
   const secret = process.env.VERCEL_WEBHOOK_SECRET;
+  if (!secret?.trim()) return new Response("Webhook disabled", { status: 503 });
   const sig = req.headers.get("x-vercel-signature");
-  const body = await req.text();
+  if (!sig || !/^[a-f0-9]{40}$/i.test(sig)) return new Response("Unauthorized", { status: 401 });
 
-  if (secret) {
-    const expected = createHmac("sha1", secret).update(body).digest("hex");
-    if (sig !== expected) {
-      return new Response("Unauthorized", { status: 401 });
-    }
-  }
-
-  let event: { type: string; payload?: Record<string, unknown> };
-  try {
-    event = JSON.parse(body);
-  } catch {
-    return new Response("Bad Request", { status: 400 });
-  }
-
+  const event = await boundedJson(req, 256 * 1024, raw =>
+    timingSafeEqual(createHmac("sha1", secret).update(raw).digest(), Buffer.from(sig, "hex"))
+  );
+  if (event instanceof Response) return event;
   if (event.type === "deployment.error") {
-    const payload = event.payload as Record<string, Record<string, string>> | undefined;
-    const projectName = payload?.project?.name ?? payload?.deployment?.name ?? "unknown";
-    const deployUrl = payload?.deployment?.url
-      ? `https://${payload.deployment.url}`
-      : "https://vercel.com/dashboard";
-    await sendAlert(`⛔ <b>Deploy failed</b> — <code>${projectName}</code>\n${deployUrl}`);
+    // Keep the alert independent of user-supplied URLs and deployment text.
+    await sendAlert("⛔ Deployment failed. Check https://vercel.com/dashboard");
   }
-
   return new Response("OK");
 }

@@ -66,6 +66,8 @@ FINAL REMINDER — TEXT IS FORBIDDEN:
 Do NOT render any letters, digits, logos, watermarks, signatures, branding text, "GundariuM" text, suit ID labels, kit-box text, decals containing readable letters, or any other written/typographic content anywhere in the image. The frame must be 100% pure mecha render with zero text. Decals on the mecha may use abstract symbols or numerals-as-art only if essential, but never readable words or brand names.`;
 }
 
+export class NoGeneratedImage extends Error {}
+
 export interface GenerationResult {
   imageBase64: string;
   mimeType: string;
@@ -87,7 +89,7 @@ export async function generateKitbashImage(
 
   const parts = response.candidates?.[0]?.content?.parts;
   if (!parts) {
-    throw new Error("No response from Gemini image generation");
+    throw new NoGeneratedImage("No response from Gemini image generation");
   }
 
   for (const part of parts) {
@@ -102,5 +104,5 @@ export async function generateKitbashImage(
     }
   }
 
-  throw new Error("No image returned from Gemini");
+  throw new NoGeneratedImage("No image returned from Gemini");
 }

@@ -61,7 +61,6 @@ export default function PrivacyPolicy() {
             <li><strong>IPFS / Pinata:</strong> Decentralized storage for NFT images and metadata. Content stored on IPFS is public and persistent.</li>
             <li><strong>Base Blockchain (Coinbase):</strong> All NFTs, tokens, and transactions exist on the Base L2 network. Blockchain data is public and immutable.</li>
             <li><strong>WalletConnect:</strong> Wallet connection protocol. WalletConnect may collect connection metadata per their own privacy policy.</li>
-            <li><strong>Farcaster:</strong> Social protocol integration for miniapp functionality. Farcaster handles its own user data per its privacy policy.</li>
             <li><strong>Google Gemini:</strong> AI image generation for cosmetic repaints. Photos sent for AI processing are subject to Google&apos;s privacy policy and data handling practices.</li>
             <li><strong>Vercel:</strong> Website hosting. Vercel may collect standard server logs (IP addresses, request timestamps) per their privacy policy.</li>
           </ul>
@@ -133,7 +132,6 @@ export default function PrivacyPolicy() {
           <ul className="list-disc pl-6 space-y-1">
             <li>Email: <a href="mailto:joshgrubbs@gundarium.xyz" className="text-[var(--accent)] hover:underline">joshgrubbs@gundarium.xyz</a></li>
             <li>X (Twitter): <a href="https://x.com/gundariumgame" target="_blank" rel="noopener noreferrer" className="text-[var(--accent)] hover:underline">@gundariumgame</a></li>
-            <li>Farcaster: through our official channel</li>
           </ul>
         </section>
       </div>

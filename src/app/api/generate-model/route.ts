@@ -13,6 +13,10 @@ const GEOMETRY_TRAIT_KEYS = [
 ] as const satisfies readonly (keyof KitbashTraits)[];
 
 export async function POST(req: Request) {
+  if (process.env.GUNDARIUM_PUBLIC_DEMO === "1" || process.env.NEXT_PUBLIC_GUNDARIUM_MODEL_GENERATION_ENABLED !== "1") {
+    return NextResponse.json({ error: "3D model generation is paused" }, { status: 503 });
+  }
+
   try {
     const body = await req.json().catch(() => ({}));
     const { tokenId, chainId, kitbashTraits, secondaryWeapon, tertiaryWeapon } = body as {

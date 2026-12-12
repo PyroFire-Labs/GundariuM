@@ -1,11 +1,9 @@
-"use client";
-
 import Link from "next/link";
 import Image from "next/image";
 import { Dices, Sparkles, Swords, Trophy, Wrench } from "lucide-react";
-import { openInMiniAppOrBrowser } from "@/lib/openInMiniAppOrBrowser";
 
-const STREME_GNRM_URL = "https://streme.fun/token/0x271b01cc11032a4e23f0200f8f57eb45176ab491";
+const poidhBountyUrl = process.env.GUNDARIUM_POIDH_URL ?? "";
+const hasPoidhBounty = /^https:\/\/poidh\.xyz\/base\/bounty\/\d+\/?$/.test(poidhBountyUrl);
 
 export default function Home() {
   return (
@@ -43,17 +41,17 @@ export default function Home() {
           {/* CTAs */}
           <div className="flex flex-col gap-4 sm:flex-row">
             <Link
-              href="/mint"
+              href="/arena"
               className="rounded-full bg-[var(--accent)] px-8 py-3 font-[family-name:var(--font-orbitron)] text-sm font-bold tracking-wider text-black transition-all hover:scale-105 hover:shadow-[0_0_24px_var(--accent)]"
+            >
+              PLAY ARENA
+            </Link>
+            <Link
+              href="/mint"
+              className="rounded-full border border-[var(--accent-2)] bg-[var(--background)]/40 px-8 py-3 font-[family-name:var(--font-orbitron)] text-sm font-bold tracking-wider text-[var(--accent-2)] backdrop-blur-sm transition-all hover:bg-[var(--accent-2)] hover:text-white"
             >
               MINT NOW
             </Link>
-            <button
-              onClick={() => openInMiniAppOrBrowser(STREME_GNRM_URL)}
-              className="rounded-full border border-[var(--accent-2)] bg-[var(--background)]/40 px-8 py-3 font-[family-name:var(--font-orbitron)] text-sm font-bold tracking-wider text-[var(--accent-2)] backdrop-blur-sm transition-all hover:bg-[var(--accent-2)] hover:text-white"
-            >
-              BUY $GNRM
-            </button>
             <a
               href="#game-loop"
               className="rounded-full border border-white/40 bg-[var(--background)]/40 px-8 py-3 font-[family-name:var(--font-orbitron)] text-sm font-bold tracking-wider text-white backdrop-blur-sm transition-all hover:bg-white/10"
@@ -74,7 +72,7 @@ export default function Home() {
             {[
               { step: "01", Icon: Dices,    title: "ROLL YOUR TRAITS", desc: "Pick a faction and roll unique kitbash traits — frame, weapons, colorway, and more. ~69 million possible combinations." },
               { step: "02", Icon: Sparkles, title: "AI GENERATES",     desc: "Gemini AI renders a unique Mobile Suit from your traits — no two cards are the same." },
-              { step: "03", Icon: Swords,   title: "MINT & BATTLE",    desc: "Mint your card as an NFT on Base and build your battle team." },
+              { step: "03", Icon: Swords,   title: "MINT ON BASE",    desc: "Mint your card as an NFT on Base and add it to your collection." },
             ].map((item, i) => (
               <div key={item.step} className="relative flex flex-col items-center text-center">
                 {/* Connector line */}
@@ -112,13 +110,13 @@ export default function Home() {
               },
               {
                 Icon: Swords,
-                title: "Turn-Based Combat",
-                desc: "Choose from 4 weapons per turn. Armor types counter beam and physical attacks. Rare suits hit harder and crit more.",
+                title: "Arena Demo",
+                desc: "Bring a Gundar-Frame you own on Base into a turn-based fight against an opponent of the same rarity.",
               },
               {
                 Icon: Trophy,
-                title: "$GNRM Economy",
-                desc: "Stake $GNRM to enter PVP, upgrade your suit, and claim from daily, weekly, and monthly prize pools.",
+                title: "Daily Tasks",
+                desc: "Connect your wallet to check in, complete tasks, and track your EXP.",
               },
             ].map((f) => (
               <div
@@ -151,9 +149,9 @@ export default function Home() {
           {/* Token utility grid */}
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-3 mb-12">
             {[
-              { Icon: Swords,  label: "PVP Entry",     desc: "Stake GNRM to enter ranked battles and tournaments" },
-              { Icon: Wrench,  label: "Suit Upgrades", desc: "Spend GNRM to boost stats and unlock special weapons" },
-              { Icon: Trophy,  label: "Prize Pools",   desc: "Daily, weekly, and monthly GNRM pools for top commanders" },
+              { Icon: Swords, label: "Buy GNRM", desc: "Find GNRM on Streme.fun" },
+              { Icon: Wrench, label: "Stake GNRM", desc: "Stake GNRM through Streme.fun" },
+              { Icon: Trophy, label: "Daily Tasks", desc: "Check eligible buys and stakes for EXP" },
             ].map((u) => (
               <div key={u.label} className="rounded-xl border border-[var(--border)] bg-[var(--surface-2)] p-5 text-center">
                 <div className="mb-2 flex justify-center">
@@ -237,33 +235,26 @@ export default function Home() {
       </section>
 
       {/* ── 6. FINAL CTA ─────────────────────────────────────────────── */}
-      <section className="px-4 py-24 text-center">
-        <div className="mx-auto max-w-2xl">
-          <h2 className="mb-4 font-[family-name:var(--font-orbitron)] text-3xl font-black text-white md:text-5xl">
-            Ready to fight?
-          </h2>
-          <p className="mb-10 text-[var(--foreground)]/50">
-            Get your $GNRM. Mint your Gunpla. Enter the arena.
-          </p>
-          <button
-            onClick={() => openInMiniAppOrBrowser(STREME_GNRM_URL)}
-            className="inline-block rounded-full bg-[var(--accent)] px-12 py-4 font-[family-name:var(--font-orbitron)] text-lg font-black tracking-wider text-black transition-all hover:scale-105 hover:shadow-[0_0_40px_var(--accent)]"
-          >
-            BUY GNRM 🔥
-          </button>
-          <p className="mt-6 text-xs text-[var(--foreground)]/30">
-            Powered by Base · Via Streme.fun · GNRM:{" "}
+      {hasPoidhBounty && (
+        <section className="px-4 py-24 text-center">
+          <div className="mx-auto max-w-2xl">
+            <h2 className="mb-4 font-[family-name:var(--font-orbitron)] text-3xl font-black text-white md:text-5xl">
+              GundariuM mint bounty
+            </h2>
+            <p className="mb-10 text-[var(--foreground)]/50">
+              Mint a new Gundar-Frame on Base and share its card page. Submit your screenshot and a link to your post on POIDH.
+            </p>
             <a
-              href="https://basescan.org/token/0x271b01cc11032a4e23f0200f8f57eb45176ab491"
+              href={poidhBountyUrl}
               target="_blank"
               rel="noopener noreferrer"
-              className="hover:text-[var(--accent)] transition-colors"
+              className="inline-block rounded-full bg-[var(--accent)] px-8 py-3 font-[family-name:var(--font-orbitron)] text-sm font-bold tracking-wider text-black hover:brightness-110"
             >
-              0x271b…ab491
+              OPEN POIDH CAMPAIGN
             </a>
-          </p>
-        </div>
-      </section>
+          </div>
+        </section>
+      )}
 
       {/* ── FOOTER ─────────────────────────────────────────────────── */}
       <footer className="border-t border-[var(--border)] bg-[var(--surface)] px-4 py-8">

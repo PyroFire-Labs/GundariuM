@@ -7,9 +7,8 @@ import { ShareButtons } from "@/components/ui/ShareButtons";
 import { useCollection, type OwnedCard } from "@/lib/contracts/hooks/useCollection";
 import { useDailyCheckInStats } from "@/lib/contracts/hooks/useDailyCheckInStats";
 import { useSaveLineup } from "@/lib/contracts/hooks/useSaveLineup";
-import { useDossierShareVerification } from "@/lib/contracts/hooks/useDossierShareVerification";
 import { ipfsToHttp } from "@/lib/ipfs";
-import type { RunnerProfile } from "@/types/runner";
+import { useRunnerProfile } from "@/lib/hooks/useRunnerProfile";
 
 const MAX_SUPPORT = 4;
 
@@ -17,57 +16,11 @@ function short(address: string) {
   return `${address.slice(0, 6)}...${address.slice(-4)}`;
 }
 
-interface FarcasterSessionUser {
-  fid: number;
-  username?: string;
-  displayName?: string;
-  pfpUrl?: string;
-}
-
 export function DossierClient({ address }: { address: `0x${string}` }) {
   const { address: connectedAddress } = useAccount();
   const isOwner = connectedAddress?.toLowerCase() === address.toLowerCase();
 
-  const [profile, setProfile] = useState<RunnerProfile | null>(null);
-  const [profileLoading, setProfileLoading] = useState(true);
-
-  useEffect(() => {
-    let cancelled = false;
-    setProfileLoading(true);
-    fetch(`/api/runner-profile/${address}`)
-      .then((r) => r.json())
-      .then((data) => {
-        if (!cancelled) setProfile(data);
-      })
-      .finally(() => {
-        if (!cancelled) setProfileLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [address]);
-
-  // Neynar's address→identity lookup (used above) only resolves addresses
-  // a user has explicitly verified on Farcaster — but the wallet Farcaster's
-  // own miniapp bridge connects for transactions is often a different,
-  // unverified address. When it's our own dossier and we're inside a real
-  // Farcaster client, sdk.context.user gives the actual signed-in identity
-  // directly, independent of which wallet is connected, so prefer it.
-  const [fcUser, setFcUser] = useState<FarcasterSessionUser | null>(null);
-
-  useEffect(() => {
-    if (!isOwner) return;
-    let cancelled = false;
-    import("@farcaster/miniapp-sdk")
-      .then(async ({ sdk }) => {
-        const context = await sdk.context;
-        if (!cancelled && context?.user?.fid) setFcUser(context.user);
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, [isOwner]);
+  const { profile, loading: profileLoading, updateLineup } = useRunnerProfile(address);
 
   const stats = useDailyCheckInStats(address);
   const { cards, isLoading: cardsLoading, count } = useCollection(address);
@@ -77,24 +30,8 @@ export function DossierClient({ address }: { address: `0x${string}` }) {
   const [draftSupport, setDraftSupport] = useState<number[]>([]);
   const { saveLineup, phase: savePhase, error: saveError, reset: resetSave } = useSaveLineup();
 
-  // Seed the draft from the saved lineup once it's loaded, but only before
-  // the owner has started editing — don't clobber in-progress picks if the
-  // profile refetches mid-edit.
-  useEffect(() => {
-    if (!editing && profile?.lineup) {
-      setDraftHero(profile.lineup.hero);
-      setDraftSupport(profile.lineup.support);
-    }
-  }, [profile, editing]);
-
-  const displayName =
-    fcUser?.displayName ||
-    (fcUser?.username ? `@${fcUser.username}` : null) ||
-    profile?.runnerName ||
-    (profile?.farcasterUsername ? `@${profile.farcasterUsername}` : null) ||
-    short(address);
-  const displayFid = fcUser?.fid ?? profile?.fid;
-  const displayPfpUrl = fcUser?.pfpUrl || profile?.pfpUrl;
+  const displayName = profile?.runnerName ?? short(address);
+  const displayPfpUrl = profile?.pfpUrl;
 
   const heroTokenId = editing ? draftHero : profile?.lineup?.hero ?? null;
 
@@ -127,9 +64,7 @@ export function DossierClient({ address }: { address: `0x${string}` }) {
     if (draftHero === null) return;
     const ok = await saveLineup(draftHero, draftSupport);
     if (ok) {
-      setProfile((prev) =>
-        prev ? { ...prev, lineup: { hero: draftHero, support: draftSupport } } : prev
-      );
+      updateLineup({ hero: draftHero, support: draftSupport });
       setEditing(false);
     }
   };
@@ -144,8 +79,6 @@ export function DossierClient({ address }: { address: `0x${string}` }) {
     count * 25 +
     (stats.perfectWeek ? 200 : 0);
 
-  const dossierShareVerification = useDossierShareVerification({ streak: stats.currentStreak, exp });
-
   return (
     <div className="min-h-[calc(100vh-64px)] flex flex-col items-center px-4 py-12 gap-8 max-w-4xl mx-auto">
       {/* Header */}
@@ -155,13 +88,10 @@ export function DossierClient({ address }: { address: `0x${string}` }) {
           <img src={displayPfpUrl} alt="" className="w-16 h-16 rounded-full border-2 border-[var(--accent)]/50" />
         )}
         <h1 className="font-[family-name:var(--font-orbitron)] text-2xl md:text-3xl font-bold text-[var(--accent)] tracking-wide">
-          {profileLoading && !fcUser ? "Loading..." : displayName}
+          {profileLoading ? "Loading..." : displayName}
         </h1>
         <p className="text-[var(--foreground)]/40 text-xs font-mono flex items-center gap-2">
           {short(address)}
-          {displayFid && (
-            <span className="text-[var(--accent-2)]/70">FID {displayFid}</span>
-          )}
         </p>
       </div>
 
@@ -186,7 +116,11 @@ export function DossierClient({ address }: { address: `0x${string}` }) {
           </h2>
           {isOwner && !editing && (
             <button
-              onClick={() => setEditing(true)}
+              onClick={() => {
+                setDraftHero(profile?.lineup?.hero ?? null);
+                setDraftSupport(profile?.lineup?.support ?? []);
+                setEditing(true);
+              }}
               className="text-xs font-[family-name:var(--font-orbitron)] text-[var(--accent)] hover:brightness-110"
             >
               EDIT
@@ -284,8 +218,6 @@ export function DossierClient({ address }: { address: `0x${string}` }) {
                 onClick={() => {
                   setEditing(false);
                   resetSave();
-                  setDraftHero(profile?.lineup?.hero ?? null);
-                  setDraftSupport(profile?.lineup?.support ?? []);
                 }}
                 className="px-6 py-2.5 border border-[var(--border)] text-[var(--foreground)]/60 text-sm rounded-lg hover:border-[var(--foreground)]/30 transition-all"
               >
@@ -299,7 +231,6 @@ export function DossierClient({ address }: { address: `0x${string}` }) {
       {isOwner && !editing && (
         <ShareButtons
           dossier={{ address, streak: stats.currentStreak, exp }}
-          verified={dossierShareVerification}
         />
       )}
     </div>

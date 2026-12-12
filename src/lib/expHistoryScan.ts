@@ -15,10 +15,13 @@
  * past a serverless function's time budget.
  */
 
-import { createPublicClient, http, parseAbiItem, type Address } from "viem";
+import { createPublicClient, encodeEventTopics, http, parseAbi, parseAbiItem, type Address } from "viem";
 import { base } from "viem/chains";
 import { getContracts, isPlaceholder } from "@/lib/contracts/addresses";
 import { getExpHistoryRecord, setExpHistoryRecord, type ExpHistoryRecord } from "@/lib/expHistoryStore";
+import { applyLegacyShareScan, LAST_LEGACY_SHARE_BLOCK, LAST_LEGACY_SHARE_DAY, planLegacyShareScan } from "@/lib/legacyShareExp";
+import { X_DOSSIER_SHARE_EXP } from "@/lib/xDossierShare";
+import { getXShareCount } from "@/lib/xDossierShareStore";
 
 const GNRM_ADDRESS = "0x271b01cc11032a4e23f0200f8f57eb45176ab491" as const;
 const GNRM_POOL_ADDRESS = "0x72d3338600cf47766e4f9e435be4879593870181" as const;
@@ -27,14 +30,16 @@ const STGNRM_ADDRESS = "0x7efdd2724910ed0e0614fa0c084eabd30c644c1d" as const;
 const ZERO_ADDRESS = "0x0000000000000000000000000000000000000000" as const;
 const STAKE_GROWTH_THRESHOLD = 20_000n * 10n ** 18n;
 const SECONDS_PER_DAY = 86_400n;
-const MAX_LOG_RANGE = 9_000n; // public RPC eth_getLogs range limit
+// The configured Base RPC supports 100,000 blocks per filtered request.
+// Keep the smaller range on the rate-limited public fallback.
+const MAX_LOG_RANGE = process.env.BASE_RPC_URL ? 100_000n : 1_900n;
 // DailyCheckIn's mainnet deploy block. Nothing in the EXP-history system
 // predates this — none of these daily tasks existed before it did.
 const SCAN_START_BLOCK = 48_798_292n;
 // Caps how much of a cold wallet's backlog a single call will attempt —
 // see /api/exp-history's original comment for why (a full-history catch-up
 // in one go is what tripped the public RPC's rate limit in the first place).
-const MAX_BLOCKS_PER_REQUEST = 50_000n;
+const MAX_BLOCKS_PER_REQUEST = process.env.BASE_RPC_URL ? 150_000n : 25_000n;
 const CHUNK_DELAY_MS = 200;
 const MAX_RETRIES = 3;
 const RETRY_DELAY_MS = 1_500;
@@ -56,6 +61,22 @@ export const expHistoryPublicClient = createPublicClient({
   chain: base,
   transport: http(process.env.BASE_RPC_URL || "https://mainnet.base.org"),
 });
+
+const LEGACY_DOSSIER_DAY_ABI = parseAbi(["function lastConfirmedDay(address user) view returns (uint256)"]);
+
+export async function hasLegacyDossierShare(address: Address, day: string) {
+  if (day !== LAST_LEGACY_SHARE_DAY) return false;
+  const { dossierShareLog } = getContracts(base.id);
+  if (isPlaceholder(dossierShareLog)) return false;
+  const confirmedDay = await expHistoryPublicClient.readContract({
+    abi: LEGACY_DOSSIER_DAY_ABI,
+    address: dossierShareLog,
+    functionName: "lastConfirmedDay",
+    args: [address],
+    blockNumber: LAST_LEGACY_SHARE_BLOCK,
+  });
+  return confirmedDay === BigInt(Math.floor(Date.parse(day) / 86_400_000));
+}
 
 function sleep(ms: number) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -119,13 +140,14 @@ export interface ExpHistoryTotals {
   gnrmBuyDays: number;
   stakeClaims: number;
   dossierShares: number;
+  xDossierShares: number;
   arenaShares: number;
   perfectWeeks: number;
-  /** gnrmBuyDays*12 + stakeClaims*50 + dossierShares*8 + arenaShares*8 + perfectWeeks*200 */
+  /** Includes legacy shares and verified X Dossier shares. */
   bonusExp: number;
 }
 
-function deriveTotals(record: ExpHistoryRecord): ExpHistoryTotals {
+function deriveTotals(record: ExpHistoryRecord, xDossierShares = 0): ExpHistoryTotals {
   let gnrmBuyDays = 0;
   for (const total of Object.values(record.gnrmBuyTotalsByDay)) {
     if (BigInt(total) >= MIN_DAILY_BUY) gnrmBuyDays++;
@@ -152,9 +174,10 @@ function deriveTotals(record: ExpHistoryRecord): ExpHistoryTotals {
 
   const dossierShares = record.dossierShareCount;
   const arenaShares = record.arenaShareCount;
-  const bonusExp = gnrmBuyDays * 12 + stakeClaims * 50 + dossierShares * 8 + arenaShares * 8 + perfectWeeks * 200;
+  const bonusExp = gnrmBuyDays * 12 + stakeClaims * 50 + dossierShares * 8 + arenaShares * 8 +
+    perfectWeeks * 200 + xDossierShares * X_DOSSIER_SHARE_EXP;
 
-  return { gnrmBuyDays, stakeClaims, dossierShares, arenaShares, perfectWeeks, bonusExp };
+  return { gnrmBuyDays, stakeClaims, dossierShares, xDossierShares, arenaShares, perfectWeeks, bonusExp };
 }
 
 /**
@@ -175,21 +198,32 @@ function deriveTotals(record: ExpHistoryRecord): ExpHistoryTotals {
  * this just reads whatever that's already pushed forward.
  */
 export async function getExpHistoryTotals(address: Address): Promise<ExpHistoryTotals> {
-  const record = (await getExpHistoryRecord(address)) ?? emptyRecord();
-  return deriveTotals(record);
+  return (await getSavedExpHistory(address)) ?? deriveTotals(emptyRecord());
 }
 
-export async function updateExpHistory(address: Address): Promise<ExpHistoryTotals> {
+export async function getSavedExpHistory(address: Address): Promise<ExpHistoryTotals | null> {
+  const [record, xDossierShares] = await Promise.all([getExpHistoryRecord(address), getXShareCount(address.toLowerCase())]);
+  return record || xDossierShares > 0 ? deriveTotals(record ?? emptyRecord(), xDossierShares) : null;
+}
+
+async function historyProgress(address: Address, record: ExpHistoryRecord, chainTip: bigint) {
+  return {
+    ...deriveTotals(record, await getXShareCount(address.toLowerCase())),
+    syncing: BigInt(record.lastScannedBlock) < chainTip ||
+      planLegacyShareScan(record, chainTip, MAX_BLOCKS_PER_REQUEST) !== null,
+  };
+}
+
+export async function updateExpHistory(address: Address) {
   const record = (await getExpHistoryRecord(address)) ?? emptyRecord();
   const fromBlock = BigInt(record.lastScannedBlock) + 1n;
-  const chainTip = await withRetry(() => expHistoryPublicClient.getBlockNumber());
-
-  if (fromBlock > chainTip) {
-    return deriveTotals(record);
-  }
-
+  const chainTip = await withRetry(() => expHistoryPublicClient.getBlockNumber({ cacheTime: 0 }));
   const toBlock = fromBlock + MAX_BLOCKS_PER_REQUEST - 1n > chainTip ? chainTip : fromBlock + MAX_BLOCKS_PER_REQUEST - 1n;
+  const shareScan = planLegacyShareScan(record, chainTip, MAX_BLOCKS_PER_REQUEST);
 
+  if (fromBlock > toBlock && !shareScan) {
+    return historyProgress(address, record, chainTip);
+  }
   const contracts = getContracts(base.id);
 
   // 1. GNRM buys — sum pool-sourced transfers per UTC day.
@@ -203,17 +237,20 @@ export async function updateExpHistory(address: Address): Promise<ExpHistoryTota
     })
   );
   if (toUserLogs.length > 0) {
-    const fromPoolLogs = await scanChunked(fromBlock, toBlock, (a, b) =>
-      expHistoryPublicClient.getLogs({
-        address: GNRM_ADDRESS,
-        event: TRANSFER_EVENT,
-        args: { from: GNRM_POOL_ADDRESS },
-        fromBlock: a,
-        toBlock: b,
-      })
-    );
-    const poolTxHashes = new Set(fromPoolLogs.map((l) => l.transactionHash));
-    const qualifying = toUserLogs.filter((l) => poolTxHashes.has(l.transactionHash));
+    const hashes = new Set(toUserLogs.map((log) => log.transactionHash));
+    const poolTxHashes = new Set<string>();
+    const transferTopic = encodeEventTopics({ abi: [TRANSFER_EVENT], eventName: "Transfer", args: { from: GNRM_POOL_ADDRESS } });
+    // Confirm the pool transfer in each candidate receipt. Querying every
+    // pool transfer over the full range can exceed the RPC's result limit.
+    for (const hash of hashes) {
+      if (!hash) continue;
+      const { logs } = await withRetry(() => expHistoryPublicClient.getTransactionReceipt({ hash }));
+      if (logs.some((log) => log.address.toLowerCase() === GNRM_ADDRESS &&
+          log.topics[0] === transferTopic[0] && log.topics[1] === transferTopic[1])) {
+        poolTxHashes.add(hash);
+      }
+    }
+    const qualifying = toUserLogs.filter((l) => l.transactionHash && poolTxHashes.has(l.transactionHash));
     if (qualifying.length > 0) {
       const blockNumbers = [...new Set(qualifying.map((l) => l.blockNumber!))];
       const blocks = await getBlocksSequentially(blockNumbers);
@@ -261,32 +298,36 @@ export async function updateExpHistory(address: Address): Promise<ExpHistoryTota
     }
   }
 
-  // 3. Dossier shares — the contract already caps one confirm per day.
-  if (!isPlaceholder(contracts.dossierShareLog)) {
-    const logs = await scanChunked(fromBlock, toBlock, (a, b) =>
-      expHistoryPublicClient.getLogs({
-        address: contracts.dossierShareLog,
-        event: SHARE_CONFIRMED_EVENT,
-        args: { user: address },
-        fromBlock: a,
-        toBlock: b,
-      })
-    );
-    record.dossierShareCount += logs.length;
-  }
-
-  // 4. Arena shares — same one-per-day cap on the contract side.
-  if (!isPlaceholder(contracts.arenaBattleLog)) {
-    const logs = await scanChunked(fromBlock, toBlock, (a, b) =>
-      expHistoryPublicClient.getLogs({
-        address: contracts.arenaBattleLog,
-        event: BATTLE_SHARE_CONFIRMED_EVENT,
-        args: { user: address },
-        fromBlock: a,
-        toBlock: b,
-      })
-    );
-    record.arenaShareCount += logs.length;
+  // 3 and 4. Only pre-relaunch share history remains eligible. Each
+  // legacy contract allowed one self-confirmation per wallet per day.
+  if (shareScan) {
+    const { fromBlock: shareFromBlock, toBlock: shareToBlock, mode } = shareScan;
+    const dossierLogs = !isPlaceholder(contracts.dossierShareLog) && (mode === "append" || record.dossierShareCount > 0)
+      ? await scanChunked(shareFromBlock, shareToBlock, (a, b) =>
+          expHistoryPublicClient.getLogs({
+            address: contracts.dossierShareLog,
+            event: SHARE_CONFIRMED_EVENT,
+            args: { user: address },
+            fromBlock: a,
+            toBlock: b,
+          })
+        )
+      : [];
+    const arenaLogs = !isPlaceholder(contracts.arenaBattleLog) && (mode === "append" || record.arenaShareCount > 0)
+      ? await scanChunked(shareFromBlock, shareToBlock, (a, b) =>
+          expHistoryPublicClient.getLogs({
+            address: contracts.arenaBattleLog,
+            event: BATTLE_SHARE_CONFIRMED_EVENT,
+            args: { user: address },
+            fromBlock: a,
+            toBlock: b,
+          })
+        )
+      : [];
+    applyLegacyShareScan(record, shareScan, dossierLogs.length, arenaLogs.length);
+  } else if (record.lastLegacyShareBlock === undefined && BigInt(record.lastScannedBlock) === LAST_LEGACY_SHARE_BLOCK) {
+    // Keep a legacy cache at the cutoff from following the general cursor.
+    record.lastLegacyShareBlock = record.lastScannedBlock;
   }
 
   // 5. Perfect weeks — bucket CheckedIn days by day/7, same as the contract.
@@ -308,8 +349,10 @@ export async function updateExpHistory(address: Address): Promise<ExpHistoryTota
     }
   }
 
-  record.lastScannedBlock = toBlock.toString();
-  await setExpHistoryRecord(address, record);
-
-  return deriveTotals(record);
+  if (fromBlock <= toBlock) record.lastScannedBlock = toBlock.toString();
+  const updated = await setExpHistoryRecord(address, record);
+  if (updated) return historyProgress(address, record, chainTip);
+  const saved = await getExpHistoryRecord(address);
+  if (!saved) throw new Error("EXP history could not be read after a concurrent update");
+  return historyProgress(address, saved, chainTip);
 }

@@ -18,12 +18,13 @@ const ARMOR_TYPES: ArmorType[] = [
 export interface OwnedCard {
   tokenId: bigint;
   tokenUri: string;
+  rarityIndex: number;
   traits: TraitSet;
 }
 
-export function useCollection(addressOverride?: `0x${string}`, chainIdOverride?: number) {
+export function useCollection(addressOverride?: `0x${string}` | null, chainIdOverride?: number) {
   const { address: connectedAddress } = useAccount();
-  const address = addressOverride ?? connectedAddress;
+  const address = addressOverride === undefined ? connectedAddress : addressOverride;
   const connectedChainId = useChainId();
   const chainId = chainIdOverride ?? connectedChainId;
 
@@ -35,7 +36,7 @@ export function useCollection(addressOverride?: `0x${string}`, chainIdOverride?:
   }
 
   // 1. Get balance
-  const { data: balance } = useReadContract({
+  const { data: balance, isLoading: balanceLoading, isError: balanceError } = useReadContract({
     address: contracts?.gunplaCard,
     abi: GUNPLA_CARD_ABI,
     functionName: "balanceOf",
@@ -47,7 +48,7 @@ export function useCollection(addressOverride?: `0x${string}`, chainIdOverride?:
   const count = balance ? Number(balance) : 0;
 
   // 2. Get all tokenIds owned
-  const { data: tokenIdResults } = useReadContracts({
+  const { data: tokenIdResults, isLoading: tokenIdsLoading, isError: tokenIdsError } = useReadContracts({
     contracts: Array.from({ length: count }, (_, i) => ({
       address: contracts!.gunplaCard as `0x${string}`,
       abi: GUNPLA_CARD_ABI,
@@ -58,12 +59,12 @@ export function useCollection(addressOverride?: `0x${string}`, chainIdOverride?:
     query: { enabled: !!contracts && !!address && count > 0 },
   });
 
-  const tokenIds = (tokenIdResults ?? [])
+  const tokenIds = [...new Set((tokenIdResults ?? [])
     .map((r) => (r.status === "success" ? (r.result as bigint) : null))
-    .filter((id): id is bigint => id !== null);
+    .filter((id): id is bigint => id !== null))];
 
   // 3. Batch fetch traits + tokenURI for each tokenId
-  const { data: cardData, isLoading } = useReadContracts({
+  const { data: cardData, isLoading: cardsLoading, isError: cardsError } = useReadContracts({
     contracts: tokenIds.flatMap((tokenId) => [
       {
         address: contracts!.gunplaCard as `0x${string}`,
@@ -96,13 +97,14 @@ export function useCollection(addressOverride?: `0x${string}`, chainIdOverride?:
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const raw = traitsResult.result as any;
       const tokenUri = uriResult.result as string;
+      const rarityIndex = Number(raw.rarity);
 
       const traits: TraitSet = {
         name: raw.name,
         series: raw.series,
         faction: raw.faction,
         pilotName: raw.pilotName,
-        rarity: indexToRarity(Number(raw.rarity)),
+        rarity: indexToRarity(rarityIndex),
         armorType: ARMOR_TYPES[Number(raw.armorType)] ?? "Standard",
         hp: Number(raw.hp),
         primaryWeapon: raw.primaryWeapon,
@@ -117,13 +119,16 @@ export function useCollection(addressOverride?: `0x${string}`, chainIdOverride?:
         decalId: raw.decalId || undefined,
       };
 
-      cards.push({ tokenId: tokenIds[i], tokenUri, traits });
+      cards.push({ tokenId: tokenIds[i], tokenUri, rarityIndex, traits });
     }
   }
 
   return {
     cards,
-    isLoading: isLoading || (count > 0 && tokenIds.length < count),
+    isLoading: balanceLoading || tokenIdsLoading || cardsLoading,
+    isError: balanceError || tokenIdsError || cardsError ||
+      (tokenIdResults !== undefined && tokenIds.length < count) ||
+      (cardData !== undefined && cards.length < tokenIds.length),
     isConnected: !!address,
     count,
   };

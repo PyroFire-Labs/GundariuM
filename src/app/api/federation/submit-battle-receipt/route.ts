@@ -13,6 +13,10 @@ export const maxDuration = 10;
  * The handler derives the result with the unchanged simulator and proof hash.
  */
 export async function POST(req: NextRequest): Promise<Response> {
+  if (process.env.GUNDARIUM_PUBLIC_DEMO === "1") {
+    return Response.json({ submitted: false, deliveryStatus: "not_configured" }, { status: 503 });
+  }
+
   const signingConfig = process.env.ARENA_PLAYTEST_ADMISSION_SIGN;
   if (process.env.GUNDARIUM_PRIVATE_PLAYTEST === "1") {
     if (!signingConfig) {

@@ -1,13 +1,12 @@
 /**
  * Verifies a claimed reroll payment before /api/generate-kitbash spends
- * money calling Gemini. Three checks, in order — cheapest and hardest to
+ * money calling Gemini. Two checks, in order — cheapest and hardest to
  * fake first:
  *   1. Signature: does walletAddress actually control the signing key? A tx
  *      hash alone is publicly observable the moment it's broadcast (visible
  *      in the mempool before confirmation), so without this check anyone
  *      could submit someone else's pending reroll tx as their own.
- *   2. Already used: has this exact tx hash already paid for a generation?
- *   3. On-chain: is this really a successful call to RerollBurner that
+ *   2. On-chain: is this really a successful call to RerollBurner that
  *      emitted a Rerolled event for this wallet?
  */
 
@@ -22,7 +21,6 @@ import { getContracts, isPlaceholder } from "@/lib/contracts/addresses";
 import { REROLL_BURNER_ABI } from "@/lib/contracts/abis/RerollBurner";
 import { buildRerollMessage } from "@/lib/rerollMessage";
 import { REROLL_REASON } from "@/lib/rerollReasons";
-import { isRerollStoreConfigured, isRerollTxConsumed } from "@/lib/rerollStore";
 import { TARGET_CHAIN, TARGET_CHAIN_ID } from "@/lib/targetChain";
 
 // Chain-aware (not hardcoded to mainnet): NEXT_PUBLIC_CHAIN_ID lets the exact
@@ -56,28 +54,15 @@ export async function verifyRerollPayment(params: {
       message: buildRerollMessage(rerollTxHash),
       signature: signature as `0x${string}`,
     });
-  } catch (err) {
-    console.error(`Reroll signature verification threw for ${walletAddress}:`, err);
+  } catch {
+    console.error("Reroll signature check unavailable");
     return { valid: false, reason: REROLL_REASON.SIGNATURE_CHECK_FAILED };
   }
   if (!signatureValid) {
     return { valid: false, reason: REROLL_REASON.SIGNATURE_MISMATCH };
   }
 
-  // Checked before isRerollTxConsumed, not merged into it. With Redis
-  // unconfigured that helper fails CLOSED (returns "consumed"), which is the
-  // right verdict but the wrong *reason*: "already used" is one of the
-  // terminal reasons the client reacts to by forgetting the burn tx, so a
-  // misconfigured deploy would make every payer discard a live 60,000 GNRM
-  // burn and immediately pay again. This reason is deliberately non-terminal.
-  if (!isRerollStoreConfigured()) {
-    return { valid: false, reason: REROLL_REASON.STORE_UNAVAILABLE };
-  }
-
-  if (await isRerollTxConsumed(rerollTxHash)) {
-    return { valid: false, reason: REROLL_REASON.ALREADY_USED };
-  }
-
+  // Authenticate a retry before looking up its cached result.
   const contracts = getContracts(chain.id);
   if (isPlaceholder(contracts.rerollBurner)) {
     return { valid: false, reason: REROLL_REASON.NOT_LIVE };
@@ -89,7 +74,7 @@ export async function verifyRerollPayment(params: {
       hash: rerollTxHash as `0x${string}`,
     });
   } catch (err) {
-    console.error(`Reroll tx receipt lookup failed for ${rerollTxHash}:`, err);
+    console.error("Reroll receipt lookup unavailable");
     // Split the two cases the old single reason conflated. viem throws
     // TransactionReceiptNotFoundError only when the RPC actually answered and
     // had no receipt — still not treated as terminal client-side, though:

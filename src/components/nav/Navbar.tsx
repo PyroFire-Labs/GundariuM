@@ -5,26 +5,23 @@ import { usePathname } from "next/navigation";
 import { useState } from "react";
 import { ConnectButton } from "@/components/wallet/ConnectButton";
 import { cn } from "@/lib/utils";
-import { openInMiniAppOrBrowser } from "@/lib/openInMiniAppOrBrowser";
+import { GNRM_SWAP_URL } from "@/lib/gnrmSwapLink";
 
-const STREME_GNRM_URL = "https://streme.fun/token/0x271b01cc11032a4e23f0200f8f57eb45176ab491";
-
-// "Stake" opens GNRM staking on Streme.fun directly rather than an
-// internal route — there's no in-app staking page, staking happens there.
 const NAV_LINKS = [
+  { href: "/stake", label: "Stake" },
   { href: "/", label: "Home" },
   { href: "/tasks", label: "Tasks" },
   { href: "/dossier", label: "Dossier" },
   { href: "/mint", label: "Mint" },
   { href: "/workshop", label: "Workshop" },
-  { href: "/arena", label: "Arena (Demo)" },
-  { href: "/battle", label: "Battle" },
+  { href: "/arena", label: "Arena" },
   { href: "/collection", label: "Collection" },
   { href: "/leaderboard", label: "Leaderboard" },
 ];
 
 export function Navbar() {
   const pathname = usePathname();
+  const connectOnly = pathname === "/tasks" || pathname === "/arena" || pathname === "/stake";
   const [menuOpen, setMenuOpen] = useState(false);
 
   return (
@@ -40,12 +37,6 @@ export function Navbar() {
 
         {/* Desktop nav */}
         <div className="hidden items-center gap-5 md:flex">
-          <button
-            onClick={() => openInMiniAppOrBrowser(STREME_GNRM_URL)}
-            className="text-sm font-medium tracking-wide text-[var(--foreground)]/60 transition-colors hover:text-[var(--accent)]"
-          >
-            Stake
-          </button>
           {NAV_LINKS.map((link) => (
             <Link
               key={link.href}
@@ -60,18 +51,20 @@ export function Navbar() {
               {link.label}
             </Link>
           ))}
-          <button
-            onClick={() => openInMiniAppOrBrowser(STREME_GNRM_URL)}
+          <a
+            href={GNRM_SWAP_URL}
+            target="_blank"
+            rel="noopener noreferrer"
             className="text-sm font-bold tracking-wide text-[var(--accent)]/80 transition-colors hover:text-[var(--accent)]"
           >
             Buy GNRM 🔥
-          </button>
+          </a>
         </div>
 
         {/* Desktop wallet + mobile hamburger */}
         <div className="flex items-center gap-3">
           <div className="hidden md:block">
-            <ConnectButton />
+            <ConnectButton connectOnly={connectOnly} />
           </div>
           <button
             className="md:hidden flex flex-col gap-1.5 p-2"
@@ -88,15 +81,6 @@ export function Navbar() {
       {/* Mobile dropdown */}
       {menuOpen && (
         <div className="md:hidden border-t border-[var(--border)] bg-[var(--surface)] px-4 py-4 flex flex-col gap-3">
-          <button
-            onClick={() => {
-              setMenuOpen(false);
-              openInMiniAppOrBrowser(STREME_GNRM_URL);
-            }}
-            className="text-sm font-medium py-1 text-left text-[var(--foreground)]/70 transition-colors hover:text-[var(--accent)]"
-          >
-            Stake
-          </button>
           {NAV_LINKS.map((link) => (
             <Link
               key={link.href}
@@ -110,17 +94,17 @@ export function Navbar() {
               {link.label}
             </Link>
           ))}
-          <button
-            onClick={() => {
-              setMenuOpen(false);
-              openInMiniAppOrBrowser(STREME_GNRM_URL);
-            }}
+          <a
+            href={GNRM_SWAP_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            onClick={() => setMenuOpen(false)}
             className="text-sm font-bold text-[var(--accent)] py-1 text-left"
           >
             Buy GNRM 🔥
-          </button>
+          </a>
           <div className="pt-2 border-t border-[var(--border)]">
-            <ConnectButton />
+            <ConnectButton connectOnly={connectOnly} />
           </div>
         </div>
       )}

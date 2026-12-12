@@ -1,7 +1,8 @@
 import Link from "next/link";
 import { getLeaderboardCache } from "@/lib/leaderboardStore";
 
-export const revalidate = 300; // 5 min — cheap since this just reads the cron-refreshed cache
+// The cron job owns the cache. Skip Redis reads during static builds.
+export const dynamic = "force-dynamic";
 
 function short(address: string) {
   return `${address.slice(0, 6)}...${address.slice(-4)}`;
@@ -54,7 +55,7 @@ export default async function LeaderboardPage() {
               >
                 {i + 1}
               </div>
-              {entry.pfpUrl ? (
+              {entry.identitySource && entry.pfpUrl ? (
                 // eslint-disable-next-line @next/next/no-img-element
                 <img src={entry.pfpUrl} alt="" className="w-8 h-8 rounded-full shrink-0" />
               ) : (
@@ -62,8 +63,7 @@ export default async function LeaderboardPage() {
               )}
               <div className="flex-1 min-w-0">
                 <div className="text-sm font-medium text-[var(--foreground)] truncate">
-                  {entry.runnerName ||
-                    (entry.farcasterUsername ? `@${entry.farcasterUsername}` : short(entry.address))}
+                  {(entry.identitySource && entry.runnerName) || short(entry.address)}
                 </div>
                 <div className="text-xs text-[var(--foreground)]/40">
                   {entry.currentStreak}d streak · {entry.totalCheckIns} check-ins · {entry.mintedCount} cards

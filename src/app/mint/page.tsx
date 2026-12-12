@@ -6,6 +6,8 @@ import { MintLanding } from "@/components/mint/MintLanding";
 import { GenerationReveal } from "@/components/mint/GenerationReveal";
 import { MintConfirm } from "@/components/mint/MintConfirm";
 import { MintSuccess } from "@/components/mint/MintSuccess";
+import { usePublicMintTerms } from "@/lib/contracts/hooks/usePublicMintTerms";
+import { TARGET_CHAIN_ID } from "@/lib/targetChain";
 
 const MINT_ENABLED = process.env.NEXT_PUBLIC_MINT_ENABLED === "true";
 
@@ -27,6 +29,7 @@ const PROGRESS_STEPS = [
 
 function MintFlow() {
   const { step, error } = useMintStore();
+  const { offerActive } = usePublicMintTerms(TARGET_CHAIN_ID);
 
   const currentProgressIndex = PROGRESS_STEPS.indexOf(
     step as (typeof PROGRESS_STEPS)[number]
@@ -43,6 +46,11 @@ function MintFlow() {
         <p className="text-[var(--foreground)]/60 text-sm">
           {STEP_LABELS[step]}
         </p>
+        {offerActive && step === "idle" && (
+          <p className="text-sm font-semibold text-[var(--accent)]">
+            Mint for 1 USDC through Dec 31, 2026 (Central Time), plus Base network fees.
+          </p>
+        )}
       </div>
 
       {/* Progress dots */}

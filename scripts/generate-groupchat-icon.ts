@@ -1,6 +1,6 @@
 /**
  * Generates a new circular badge/coin-style icon in the same visual
- * language as public/token-icon.png, for use as a Farcaster group chat
+ * language as public/token-icon.png, for use as a group chat
  * image. Uses the token icon itself as a style reference so the result
  * is recognizably GundariuM but a distinct mecha head, not a copy.
  *

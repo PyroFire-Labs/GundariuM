@@ -1,93 +1,38 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useRef } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { Address } from "viem";
+import type { WalletExpSnapshot } from "@/lib/contracts/expSnapshot";
 
-export interface ExpHistory {
-  loading: boolean;
-  gnrmBuyDays: number;
-  stakeClaims: number;
-  dossierShares: number;
-  arenaShares: number;
-  perfectWeeks: number;
-  /** gnrmBuyDays*12 + stakeClaims*50 + dossierShares*8 + arenaShares*8 + perfectWeeks*200 */
-  bonusExp: number;
-  /** Re-fetches from /api/exp-history — see the doc comment on useExpHistory for why this exists. */
-  refetch: () => void;
-}
+export function useExpHistory(address: Address, network: number) {
+  const wallet = address.toLowerCase();
+  const queryClient = useQueryClient();
+  const preferCached = useRef(false);
+  const query = useQuery({
+    queryKey: ["wallet-exp", wallet, network],
+    queryFn: async ({ signal, queryKey }): Promise<WalletExpSnapshot> => {
+      const cached = preferCached.current || queryClient.getQueryData(queryKey) === undefined;
+      preferCached.current = false;
+      const response = await fetch(`/api/exp-history?address=${wallet}&network=${network}${cached ? "&cached=1" : ""}`, { signal });
+      if (!response.ok) throw new Error("EXP snapshot unavailable");
+      return response.json();
+    },
+    retry: 2,
+    staleTime: 15_000,
+    refetchInterval: ({ state }) => {
+      if (state.status === "error") return 30_000;
+      return state.data?.syncing ? 5_000 : false;
+    },
+  });
 
-const NOOP = () => {};
+  const refresh = useCallback(async () => {
+    const filter = { queryKey: ["wallet-exp", wallet, network], exact: true };
+    // A request started before a confirmed action may have read the older block.
+    await queryClient.cancelQueries(filter);
+    preferCached.current = true;
+    await queryClient.invalidateQueries(filter);
+  }, [queryClient, wallet, network]);
 
-const EMPTY: ExpHistory = {
-  loading: true,
-  gnrmBuyDays: 0,
-  stakeClaims: 0,
-  dossierShares: 0,
-  arenaShares: 0,
-  perfectWeeks: 0,
-  bonusExp: 0,
-  refetch: NOOP,
-};
-
-type ExpHistoryData = Omit<ExpHistory, "refetch">;
-
-const EMPTY_DATA: ExpHistoryData = {
-  loading: true,
-  gnrmBuyDays: 0,
-  stakeClaims: 0,
-  dossierShares: 0,
-  arenaShares: 0,
-  perfectWeeks: 0,
-  bonusExp: 0,
-};
-
-/**
- * Permanent EXP bonuses reconstructed from on-chain event history, rather
- * than "is this true right now" flags (which reset at UTC midnight and
- * made the tasks page's displayed total look like it was decaying every
- * day). The actual scan happens server-side, in /api/exp-history, with
- * an incrementally-cached "last scanned block" per wallet — this hook is
- * just a thin fetch wrapper. It used to scan the wallet's entire history
- * client-side on every mount, which is what tripped the public RPC's
- * rate limit in production; that logic now lives server-side where it
- * only ever re-scans the delta since the last request.
- *
- * The fetch only re-runs on wallet change by itself — completing a task
- * mid-session doesn't change `address`, so the returned `refetch()`
- * exists for the page to call right after any task-completing action
- * succeeds, otherwise the total would look frozen until the next reload.
- */
-export function useExpHistory(address: Address | undefined): ExpHistory {
-  const [data, setData] = useState<ExpHistoryData>(EMPTY_DATA);
-  const [refreshKey, setRefreshKey] = useState(0);
-
-  const refetch = useCallback(() => setRefreshKey((k) => k + 1), []);
-
-  useEffect(() => {
-    if (!address) return;
-
-    let cancelled = false;
-
-    (async () => {
-      setData((prev) => ({ ...prev, loading: true }));
-      try {
-        const res = await fetch(`/api/exp-history?address=${address}`);
-        if (!res.ok) throw new Error(`exp-history request failed: ${res.status}`);
-        const json = (await res.json()) as Omit<ExpHistoryData, "loading">;
-        if (cancelled) return;
-        setData({ loading: false, ...json });
-      } catch (err) {
-        console.error("useExpHistory fetch failed:", err);
-        if (cancelled) return;
-        setData((prev) => ({ ...prev, loading: false }));
-      }
-    })();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [address, refreshKey]);
-
-  if (!address) return EMPTY;
-  return { ...data, refetch };
+  return { snapshot: query.data, failed: query.isError, refreshing: query.isFetching, refresh };
 }

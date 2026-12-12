@@ -64,6 +64,7 @@ export async function withRedisTestServer(body, {
       "-s", socket, "--json", ...args.map(String),
     ], { timeout: 5_000, killSignal: "SIGKILL" })).stdout);
     return await body({
+      command,
       eval: (script, keys, args) => command("EVAL", script, keys.length, ...keys, ...args),
       get: async key => {
         const value = await command("GET", key);
