@@ -3,6 +3,7 @@ pragma solidity ^0.8.24;
 
 import {Script, console} from "forge-std/Script.sol";
 import {ERC1967Proxy} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
+import {GunplaCardV2} from "../src/GunplaCardV2.sol";
 import {GunplaCard} from "../src/GunplaCard.sol";
 import {GundaniumGame} from "../src/GundaniumGame.sol";
 import {PrizePool} from "../src/PrizePool.sol";
@@ -23,6 +24,7 @@ import {MockERC20} from "../src/MockERC20.sol";
  *      (key read from env at runtime, never stored in .env)
  *
  * Required env vars:
+ *   MINT_SIGNER_ADDRESS       — public address of the dedicated mint signer
  *   USDC_ADDRESS              — USDC on the target chain
  *   BATTLE_RESOLVER_ADDRESS   — trusted off-chain resolver EOA
  *   OWNER_ADDRESS             — contract owner (your deployer wallet)
@@ -39,7 +41,7 @@ import {MockERC20} from "../src/MockERC20.sol";
  *     -vvvv
  */
 contract Deploy is Script {
-    // Mint price: $2 USDC (6 decimals)
+    // Test deployment default. Base mainnet keeps the 1 USDC prelaunch price.
     uint256 constant MINT_PRICE_USDC     = 2_000_000;
     // Cosmetics price: $1 USDC
     uint256 constant COSMETIC_PRICE_USDC = 1_000_000;
@@ -51,6 +53,7 @@ contract Deploy is Script {
     uint256 constant MOCK_GNDM_SUPPLY    = 1_000_000 ether;
 
     function run() external {
+        address signer = vm.envAddress("MINT_SIGNER_ADDRESS");
         // Key injection: prefer --account keystore; fall back to DEPLOYER_PRIVATE_KEY env var.
         uint256 deployerKey    = vm.envOr("DEPLOYER_PRIVATE_KEY", uint256(0));
         address owner          = vm.envAddress("OWNER_ADDRESS");
@@ -98,14 +101,15 @@ contract Deploy is Script {
         }
 
         // ── 1. GunplaCard ────────────────────────────────────────────────────
-        GunplaCard cardImpl = new GunplaCard();
+        GunplaCardV2 cardImpl = new GunplaCardV2();
         bytes memory cardInit = abi.encodeCall(
             GunplaCard.initialize,
-            (owner, usdc, MINT_PRICE_USDC, COSMETIC_PRICE_USDC)
+            (owner, usdc, block.chainid == 8453 ? 1_000_000 : MINT_PRICE_USDC, COSMETIC_PRICE_USDC)
         );
         ERC1967Proxy cardProxy = new ERC1967Proxy(address(cardImpl), cardInit);
         address cardAddress = address(cardProxy);
-        GunplaCard card = GunplaCard(cardAddress);
+        GunplaCardV2 card = GunplaCardV2(cardAddress);
+        card.initializeV2(signer);
         console.log("GunplaCard proxy: ", cardAddress);
 
         // ─── Whitelist Configuration ───────────────────────────────

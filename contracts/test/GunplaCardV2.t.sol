@@ -34,8 +34,11 @@ contract GunplaCardV2Test is Test {
         usdc.approve(address(original),100e6);
         original.mintCard(alice,"ipfs://old",traits);
         vm.stopPrank();
+        original.setMintPhase(GunplaCard.MintPhase.PAUSED);
         original.upgradeToAndCall(address(new GunplaCardV2()),abi.encodeCall(GunplaCardV2.initializeV2,(vm.addr(key))));
         card = GunplaCardV2(address(original));
+        assertEq(uint8(card.mintPhase()),0);
+        card.setMintPhase(GunplaCard.MintPhase.PUBLIC);
         permit = issue(1);
     }
 
@@ -148,5 +151,35 @@ contract GunplaCardV2Test is Test {
         vm.prank(alice);
         card.mintAuthorized(URI,traits,permit,GunplaCardV2.Route.AutoVip,0,proof,1e6);
         assertEq(usdc.balanceOf(alice),96e6);
+    }
+
+    function test_activeMigrationRevertsAtomically() public {
+        GunplaCard original = GunplaCard(address(new ERC1967Proxy(
+            address(new GunplaCard()), abi.encodeCall(GunplaCard.initialize,(address(this),address(usdc),1e6,5e6))
+        )));
+        original.setMintPhase(GunplaCard.MintPhase.PUBLIC);
+        GunplaCardV2 next = new GunplaCardV2();
+        bytes memory init = abi.encodeCall(GunplaCardV2.initializeV2,(vm.addr(key)));
+        vm.expectRevert("Pause minting first");
+        original.upgradeToAndCall(address(next),init);
+        assertEq(uint8(original.mintPhase()),2);
+        vm.expectRevert();
+        GunplaCardV2(address(original)).mintSigner();
+        original.setMintPhase(GunplaCard.MintPhase.PAUSED);
+        original.upgradeToAndCall(address(next),init);
+        assertEq(original.mintPriceUsdc(),1e6);
+        assertEq(uint8(original.mintPhase()),0);
+    }
+
+    function test_noContractOrOwnerSignerAndEmergencyStop() public {
+        vm.expectRevert("Dedicated signer required");
+        card.setMintSigner(address(this));
+        vm.expectRevert("Dedicated signer required");
+        card.setMintSigner(address(usdc));
+        card.setMintSigner(address(0));
+        vm.prank(alice);
+        vm.expectRevert(GunplaCardV2.InvalidPermit.selector);
+        buy();
+        assertFalse(card.redeemed(permit.id));
     }
 }

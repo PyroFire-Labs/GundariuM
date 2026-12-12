@@ -25,13 +25,14 @@ contract GunplaCardV2 is GunplaCard {
     error QuoteChanged();
 
     function initializeV2(address signer) external onlyOwner reinitializer(2) {
-        require(signer != address(0) && signer != owner(), "Dedicated signer required");
+        require(mintPhase == MintPhase.PAUSED, "Pause minting first");
+        require(signer != address(0), "Signer required");
         setMintSigner(signer);
     }
 
     // A zero signer suspends issuance without altering the current phase.
     function setMintSigner(address signer) public onlyOwner {
-        require(signer != owner(), "Dedicated signer required");
+        require(signer != owner() && signer != address(this) && signer.code.length == 0, "Dedicated signer required");
         mintSigner = signer;
         emit MintSignerChanged(signer);
     }

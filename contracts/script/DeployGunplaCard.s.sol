@@ -3,6 +3,7 @@ pragma solidity ^0.8.24;
 
 import {Script, console} from "forge-std/Script.sol";
 import {ERC1967Proxy} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
+import {GunplaCardV2} from "../src/GunplaCardV2.sol";
 import {GunplaCard} from "../src/GunplaCard.sol";
 
 /**
@@ -31,7 +32,7 @@ import {GunplaCard} from "../src/GunplaCard.sol";
  *     -vvvv
  */
 contract DeployGunplaCard is Script {
-    uint256 constant MINT_PRICE_USDC     = 2_000_000; // $2 USDC public-phase price
+    uint256 constant MINT_PRICE_USDC     = 1_000_000; // 1 USDC until the full 2.0 launch
     uint256 constant COSMETIC_PRICE_USDC = 1_000_000; // $1 USDC cosmetics price
 
     // Mainnet whitelist merkle root — generated 2026-04-27 from the
@@ -42,6 +43,7 @@ contract DeployGunplaCard is Script {
         0x1cb2f45d724c456b3db6ec373f1929211cdc1329fdaf6a8cd10a1fc7bad21c60;
 
     function run() external {
+        address signer = vm.envAddress("MINT_SIGNER_ADDRESS");
         address owner = vm.envAddress("OWNER_ADDRESS");
         address usdc  = vm.envAddress("USDC_ADDRESS");
 
@@ -55,14 +57,15 @@ contract DeployGunplaCard is Script {
         console.log("Chain ID: ", block.chainid);
 
         // ── Implementation + proxy ────────────────────────────────────────
-        GunplaCard cardImpl = new GunplaCard();
+        GunplaCardV2 cardImpl = new GunplaCardV2();
         bytes memory cardInit = abi.encodeCall(
             GunplaCard.initialize,
             (owner, usdc, MINT_PRICE_USDC, COSMETIC_PRICE_USDC)
         );
         ERC1967Proxy cardProxy = new ERC1967Proxy(address(cardImpl), cardInit);
         address cardAddress = address(cardProxy);
-        GunplaCard card = GunplaCard(cardAddress);
+        GunplaCardV2 card = GunplaCardV2(cardAddress);
+        card.initializeV2(signer);
 
         console.log("GunplaCard impl: ", address(cardImpl));
         console.log("GunplaCard proxy:", cardAddress);
