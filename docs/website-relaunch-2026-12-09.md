@@ -5,7 +5,7 @@
 1. Build an Arena preview with `GUNDARIUM_PUBLIC_DEMO=1`, `NEXT_PUBLIC_MINT_ENABLED=true`, and `NEXT_PUBLIC_CHAIN_ID=8453`. Set `GUNDARIUM_ARENA_ROSTER_ADDRESS` to the organizer's Base wallet. The Arena reads that wallet’s GunplaCard NFTs as candidates. Run a connected wallet through Daily Check-in and test a match with an owned Base card. A match needs at least one distinct opponent of the same rarity within the Arena's power range. The public build disables Keeper receipt submission and new 3D model generation.
 2. The GunplaCard owner activated the 1 USDC public rate on December 9, 2026. Base confirmed the transaction, and `mintPriceUsdc()` returned `1000000`. Verify the checkout quote and the transaction link on mint success. The Base network fee is separate. [Base transaction](https://basescan.org/tx/0x97dfab91a7a343f06cbb5223c53a6cf78e265b2bc367a70eba17d327a94d5341)
 3. Publish the verified site when ready to reopen it. Add the funded Base bounty URL as `GUNDARIUM_POIDH_URL` for the home page. Review the updated [whitepaper source](whitepaper.md) and the website’s downloadable [whitepaper](../public/GundariuMwhitepaper.pdf).
-4. Restore the prior public rate with `setMintPrice(2000000)` at midnight Central going into January 1, 2027 (06:00 UTC). The offer banner expires by itself. The onchain price changes when the owner transaction confirms.
+4. Keep the public mint price at 1 USDC until the full GundariuM 2.0 launch. At launch, confirm the post-promo rate with the owner. After the owner’s price change confirms on Base, verify the live quote and removal of the prelaunch banner. The promotion has no calendar cutoff.
 
 The Keeper playtest stays in draft pending Brandon Ducar's response.
 

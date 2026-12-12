@@ -2,14 +2,13 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   getMintQuote,
-  isYearEndMintOffer,
-  YEAR_END_MINT_OFFER_END,
-  YEAR_END_MINT_PRICE,
+  isPrelaunchMintOffer,
+  PRELAUNCH_MINT_PRICE,
 } from "../src/lib/contracts/mintPricing.ts";
 
 const liveOffer = {
   phase: 2,
-  publicPrice: YEAR_END_MINT_PRICE,
+  publicPrice: PRELAUNCH_MINT_PRICE,
   whitelistTier: undefined,
   whitelistPrice: undefined,
   autoVipEligible: false,
@@ -17,15 +16,16 @@ const liveOffer = {
   offerActive: true,
 };
 
-test("year-end offer requires the live $1 public price on Base mainnet and ends at midnight Central", () => {
-  assert.equal(new Date(YEAR_END_MINT_OFFER_END).toISOString(), "2027-01-01T06:00:00.000Z");
-  const beforeEnd = YEAR_END_MINT_OFFER_END - 1;
-  assert.equal(isYearEndMintOffer(8453, 2, 1_000_000n, beforeEnd), true);
-  assert.equal(isYearEndMintOffer(8453, 2, 1_000_000n, YEAR_END_MINT_OFFER_END), false);
-  assert.equal(isYearEndMintOffer(8453, 2, 2_000_000n, beforeEnd), false);
-  assert.equal(isYearEndMintOffer(8453, 2, undefined, beforeEnd), false);
-  assert.equal(isYearEndMintOffer(84532, 2, 1_000_000n, beforeEnd), false);
-  assert.equal(isYearEndMintOffer(8453, 1, 1_000_000n, beforeEnd), false);
+test("the prelaunch offer follows the live Base public price across New Year", (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2027-01-01T05:59:59Z") });
+  assert.equal(isPrelaunchMintOffer(8453, 2, 1_000_000n), true);
+  t.mock.timers.tick(2_000);
+  assert.equal(isPrelaunchMintOffer(8453, 2, 1_000_000n), true);
+  assert.equal(isPrelaunchMintOffer(8453, 2, 2_000_000n), false);
+  assert.equal(isPrelaunchMintOffer(8453, 2, undefined), false);
+  assert.equal(isPrelaunchMintOffer(84532, 2, 1_000_000n), false);
+  assert.equal(isPrelaunchMintOffer(8453, 1, 1_000_000n), false);
+  assert.equal(isPrelaunchMintOffer(8453, 0, 1_000_000n), false);
 });
 
 test("the public $1 quote takes precedence over a higher whitelist rate", () => {
@@ -33,7 +33,7 @@ test("the public $1 quote takes precedence over a higher whitelist rate", () => 
   assert.deepEqual(getMintQuote(whitelistUser), {
     route: "public",
     price: 1_000_000n,
-    label: "Year-end offer",
+    label: "2.0 prelaunch offer",
   });
   assert.equal(getMintQuote({ ...whitelistUser, offerActive: false, publicPrice: 2_000_000n }).route, "whitelist");
 });

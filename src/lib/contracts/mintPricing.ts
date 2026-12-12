@@ -1,13 +1,12 @@
-export const YEAR_END_MINT_PRICE = 1_000_000n;
-export const YEAR_END_MINT_OFFER_END = Date.parse("2027-01-01T06:00:00Z");
+// The owner changes the public rate at the full 2.0 launch. There is no calendar cutoff.
+export const PRELAUNCH_MINT_PRICE = 1_000_000n;
 
-export function isYearEndMintOffer(
+export function isPrelaunchMintOffer(
   chainId: number,
   phase: number | undefined,
   publicPrice: bigint | undefined,
-  now: number,
 ) {
-  return chainId === 8453 && phase === 2 && publicPrice === YEAR_END_MINT_PRICE && now < YEAR_END_MINT_OFFER_END;
+  return chainId === 8453 && phase === 2 && publicPrice === PRELAUNCH_MINT_PRICE;
 }
 
 export function getMintQuote({
@@ -35,11 +34,11 @@ export function getMintQuote({
       ? { route: "autoVip" as const, price: vipPrice, label: "VIP (staking GNRM)" }
       : undefined;
 
-  if (tierQuote && (!offerActive || (tierQuote.price !== undefined && tierQuote.price <= YEAR_END_MINT_PRICE))) {
+  if (tierQuote && (!offerActive || (tierQuote.price !== undefined && tierQuote.price <= PRELAUNCH_MINT_PRICE))) {
     return tierQuote;
   }
 
   if (phase === 2) {
-    return { route: "public" as const, price: publicPrice, label: offerActive ? "Year-end offer" : "Public" };
+    return { route: "public" as const, price: publicPrice, label: offerActive ? "2.0 prelaunch offer" : "Public" };
   }
 }

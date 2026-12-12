@@ -262,13 +262,13 @@ All GundariuM contracts are written in Solidity ^0.8.20+, built with Foundry. Mo
 ### GunplaCard — Live on Base Mainnet
 
 - **Standard**: ERC-721 with `ERC721URIStorage` + `ERC721Enumerable`
-- Checkout reads the applicable USDC rate from the contract. The contract owner activated the **1 USDC** public mint promotion on December 9, 2026. The promotion runs through **December 31, 2026, Central Time**. Base network fees may apply. [Base transaction](https://basescan.org/tx/0x97dfab91a7a343f06cbb5223c53a6cf78e265b2bc367a70eba17d327a94d5341)
+- Checkout reads the applicable USDC rate from the contract. The contract owner activated the **1 USDC** public mint promotion on December 9, 2026. The promotion runs until the **full GundariuM 2.0 launch**. Base network fees may apply. [Base transaction](https://basescan.org/tx/0x97dfab91a7a343f06cbb5223c53a6cf78e265b2bc367a70eba17d327a94d5341)
 - **On-chain storage**: Full `CardTraits` struct per token (name, series, faction, pilot, rarity, armor type, HP, four weapons with damage values, special weapon, special damage)
 - **Token IDs**: Start at 1 (0 reserved as "nonexistent")
 - **Mint phase**: The prelaunch Base mainnet check found the contract in **PUBLIC** phase.
 - **Cosmetic upgrades**: USDC-gated repaints and decals supported at the contract level
 
-Whitelist tiers use Merkle proofs and separate contract prices. Public minting uses the rate in `mintPriceUsdc()`. The owner will restore the prior 2 USDC public rate on-chain at the close of the promotion.
+Whitelist tiers use Merkle proofs and separate contract prices. Public minting uses the rate in `mintPriceUsdc()`. The owner updates the public price on Base when the promotion ends.
 
 ### GundaniumGame — Deployed to Base Sepolia (Testnet)
 

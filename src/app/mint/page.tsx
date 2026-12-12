@@ -48,7 +48,7 @@ function MintFlow() {
         </p>
         {offerActive && step === "idle" && (
           <p className="text-sm font-semibold text-[var(--accent)]">
-            Mint for 1 USDC through Dec 31, 2026 (Central Time), plus Base network fees.
+            Mint for 1 USDC until the full GundariuM 2.0 launch. Base network fees apply.
           </p>
         )}
       </div>
