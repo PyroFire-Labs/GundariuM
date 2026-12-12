@@ -37,6 +37,12 @@ contract GunplaCardV2 is GunplaCard {
         emit MintSignerChanged(signer);
     }
 
+    // Keep the two roles separate even when ownership changes after signer setup.
+    function _transferOwnership(address newOwner) internal override {
+        require(newOwner == address(0) || newOwner != mintSigner, "Dedicated signer required");
+        super._transferOwnership(newOwner);
+    }
+
     function mintCard(address, string calldata, CardTraits calldata)
         public pure override returns (uint256) { revert UnsignedMint(); }
 

@@ -171,6 +171,33 @@ contract GunplaCardV2Test is Test {
         assertEq(uint8(original.mintPhase()),0);
     }
 
+    function test_signerCannotBecomeOwnerAndNewOwnerCannotSign() public {
+        address signer = card.mintSigner();
+        vm.expectRevert("Dedicated signer required");
+        card.transferOwnership(signer);
+        assertEq(card.owner(), address(this));
+        assertEq(card.mintSigner(), signer);
+
+        card.transferOwnership(bob);
+        assertEq(card.owner(), bob);
+        vm.startPrank(bob);
+        vm.expectRevert("Dedicated signer required");
+        card.setMintSigner(bob);
+        card.setMintSigner(alice);
+        vm.expectRevert("Dedicated signer required");
+        card.transferOwnership(alice);
+        assertEq(card.owner(), bob);
+        assertEq(card.mintSigner(), alice);
+        vm.stopPrank();
+    }
+
+    function test_ownerCanTransferWhileIssuanceSuspended() public {
+        card.setMintSigner(address(0));
+        card.transferOwnership(bob);
+        assertEq(card.owner(), bob);
+        assertEq(card.mintSigner(), address(0));
+    }
+
     function test_noContractOrOwnerSignerAndEmergencyStop() public {
         vm.expectRevert("Dedicated signer required");
         card.setMintSigner(address(this));
