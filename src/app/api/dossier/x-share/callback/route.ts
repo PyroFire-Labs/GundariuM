@@ -10,7 +10,7 @@ type CallbackResult = "linked" | "cancelled" | "used" | "expired" | "failed" | "
   "publish-credits" | "publish-unknown" | "publish-uncredited";
 
 export async function GET(request: NextRequest) {
-  const config = xDossierConfig(request);
+  const config = await xDossierConfig(request);
   if (!config) return new Response("X linking is unavailable on this site.", { status: 503 });
   const back = (result: CallbackResult, postId?: string) => {
     const target = new URL("/tasks", config.redirectUri);

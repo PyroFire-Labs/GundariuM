@@ -5,11 +5,12 @@ import { GUNPLA_CARD_ABI } from "@/lib/contracts/abis/GunplaCard";
 import { MINT_ABI } from "@/lib/contracts/abis/MintAuthorization";
 import { mintTypedData } from "@/lib/contracts/mintAuthorization";
 import { TARGET_CHAIN, TARGET_CHAIN_ID } from "@/lib/targetChain";
+import { readRuntimeSecrets } from "@/lib/dopplerRuntime";
 import type { TraitSet } from "@/types/nft";
 
 // Server-only. Use a dedicated, unfunded attestation account supplied at runtime.
 async function issuer() {
-  const key = process.env.MINT_ATTESTATION_KEY;
+  const { MINT_ATTESTATION_KEY: key } = await readRuntimeSecrets(["MINT_ATTESTATION_KEY"]);
   if (!key || !/^0x[0-9a-fA-F]{64}$/.test(key) || TARGET_CHAIN.id !== TARGET_CHAIN_ID) {
     throw new Error("Issuance unavailable");
   }

@@ -38,7 +38,7 @@ doppler run --project gundarium --config dev --no-fallback -- env \
 
 Open [local Daily Tasks](http://127.0.0.1:3000/tasks) with the same host as the registered callback. Test linking and disconnecting, a post from the linked account with the wallet’s own Dossier URL, an immediate 8 EXP increase on Daily Tasks, and a second post on the same UTC day.
 
-The public site needs the short Dossier route and access to the same share-link datastore before a new draft’s link will open publicly. Hosted X verification is pending a server that reads credentials from Doppler at runtime. Keep X credentials and Doppler service tokens out of Vercel. Doppler’s Vercel integration copies synced values into Vercel environment variables. [Doppler Vercel sync](https://docs.doppler.com/docs/vercel)
+The public site needs the short Dossier route and access to the same share-link datastore before a new draft’s link will open publicly. On Vercel Production, the server exchanges the project's OIDC token for a short-lived Doppler token and reads the attestation key and X credentials from `gundarium/prd`. Give the Doppler service account read-only access to that production environment. Limit its OIDC identity to the Vercel team issuer, audience and `owner:<team>:project:gundarium:environment:production` subject. Set the resulting `DOPPLER_IDENTITY_ID` and the registered `X_DOSSIER_REDIRECT_URI` in Vercel Production. Keep the attestation key, X credentials and static Doppler tokens out of the Vercel sync. Local development and previews continue to read credentials from their injected environment. [Doppler OIDC](https://docs.doppler.com/docs/service-account-identities) · [Vercel OIDC](https://vercel.com/docs/oidc/reference)
 
 ## POIDH bounty draft
 

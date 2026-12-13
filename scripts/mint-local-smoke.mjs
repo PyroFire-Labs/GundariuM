@@ -52,6 +52,7 @@ try {
   CONTRACT_ADDRESSES[chain.id].gunplaCard = card;
   globalThis.localMintTransport = transport;
   registerHooks({resolve(id,ctx,next) {
+    if (id === "server-only") return { shortCircuit:true, url:"data:text/javascript,export%20%7B%7D%3B" };
     if (id === "viem" && ctx.parentURL?.endsWith("/mintIssuer.ts")) {
       const url = import.meta.resolve("viem");
       return { shortCircuit:true, url:"data:text/javascript,"+encodeURIComponent(

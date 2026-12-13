@@ -1,14 +1,22 @@
 import { createHash, randomBytes } from "node:crypto";
+import { readRuntimeSecrets } from "@/lib/dopplerRuntime";
 import { utcShareDay, X_DOSSIER_CALLBACK_PATH, type XPost } from "@/lib/xDossierShare";
 
 const X_API = "https://api.x.com";
+const X_SECRETS = ["X_CLIENT_ID", "X_CLIENT_SECRET", "X_BEARER_TOKEN"] as const;
 
-export function xDossierConfig(request: Request) {
-  const clientId = process.env.X_CLIENT_ID;
-  const clientSecret = process.env.X_CLIENT_SECRET;
-  const bearer = process.env.X_BEARER_TOKEN;
+let credentials: { expiresAt: number; read: ReturnType<typeof readRuntimeSecrets> } | undefined;
+function xCredentials() {
+  if (process.env.VERCEL_ENV !== "production") return readRuntimeSecrets(X_SECRETS);
+  if (!credentials || Date.now() >= credentials.expiresAt) {
+    credentials = { expiresAt: Date.now() + 30_000, read: readRuntimeSecrets(X_SECRETS) };
+  }
+  return credentials.read;
+}
+
+export async function xDossierConfig(request: Request) {
   const redirectUri = process.env.X_DOSSIER_REDIRECT_URI;
-  if (!clientId || !clientSecret || !bearer || !redirectUri || !URL.canParse(redirectUri)) return null;
+  if (!redirectUri || !URL.canParse(redirectUri)) return null;
   const url = new URL(redirectUri);
   const local = url.protocol === "http:" && ["localhost", "127.0.0.1"].includes(url.hostname);
   const internalUrl = new URL(request.url);
@@ -18,13 +26,16 @@ export function xDossierConfig(request: Request) {
   if ((!local && url.protocol !== "https:") || host.toLowerCase() !== url.host ||
       protocol !== url.protocol.slice(0, -1) || url.username || url.password ||
       url.search || url.hash || url.pathname !== X_DOSSIER_CALLBACK_PATH) return null;
+  const secrets = await xCredentials().catch(() => null);
+  const { X_CLIENT_ID: clientId, X_CLIENT_SECRET: clientSecret, X_BEARER_TOKEN: bearer } = secrets ?? {};
+  if (!clientId || !clientSecret || !bearer) return null;
   return {
     clientId, clientSecret, bearer, redirectUri, origin: url.origin,
     publishEnabled: process.env.X_DOSSIER_PUBLISH_ENABLED === "1",
   };
 }
 
-type XConfig = NonNullable<ReturnType<typeof xDossierConfig>>;
+export type XConfig = NonNullable<Awaited<ReturnType<typeof xDossierConfig>>>;
 
 export function xAuthorization(config: XConfig, publish = false) {
   const state = randomBytes(32).toString("base64url");

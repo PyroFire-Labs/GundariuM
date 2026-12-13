@@ -4,7 +4,7 @@ import { getSessionAddress, SESSION_COOKIE_NAME } from "@/lib/auth";
 import { hasLegacyDossierShare } from "@/lib/expHistoryScan";
 import { checkRateLimit } from "@/lib/rateLimit";
 import { dossierShareUrl, X_DOSSIER_PUBLISH_TEXT_LIMIT, X_DOSSIER_SHARE_EXP, utcShareDay, verifyDossierPost, xPostId } from "@/lib/xDossierShare";
-import { loadPublicXPost, loadRecentXPosts, xAuthorization, xDossierConfig } from "@/lib/xDossierProvider";
+import { loadPublicXPost, loadRecentXPosts, xAuthorization, xDossierConfig, type XConfig } from "@/lib/xDossierProvider";
 import { awardXShare, getDossierShareCode, getOrCreateDossierShareCode, getXIdentity, hasXShareToday, saveXLinkAttempt, unbondXIdentity } from "@/lib/xDossierShareStore";
 
 function json(data: object, status = 200) {
@@ -23,7 +23,7 @@ async function alreadyEarned(wallet: Address, day: string) {
 }
 
 async function verifyShare(
-  config: NonNullable<ReturnType<typeof xDossierConfig>>,
+  config: XConfig,
   authorId: string,
   wallet: Address,
   postId?: string,
@@ -46,7 +46,7 @@ async function verifyShare(
 }
 
 export async function GET(request: NextRequest) {
-  const config = xDossierConfig(request);
+  const config = await xDossierConfig(request);
   if (!config) return json({ enabled: false });
   const session = await walletSession(request, request.nextUrl.searchParams.get("wallet"));
   if (!session) return json({ enabled: true, requiresSignIn: true });
@@ -66,7 +66,7 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
-  const config = xDossierConfig(request);
+  const config = await xDossierConfig(request);
   if (!config) return json({ error: "X sharing EXP is unavailable on this site." }, 503);
   if (request.headers.get("origin") !== config.origin) {
     return json({ error: "Open GundariuM to manage your X connection." }, 403);

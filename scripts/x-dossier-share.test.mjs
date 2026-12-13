@@ -28,6 +28,7 @@ globalThis.xShareTest = {
   shareCode,
 };
 const mocks = {
+  "server-only": "export {};",
   "@/lib/auth": `
     export const SESSION_COOKIE_NAME = "session";
     export const getSessionAddress = async (id) => id === "first" || id === "second" ? globalThis.xShareTest.wallet : null;
