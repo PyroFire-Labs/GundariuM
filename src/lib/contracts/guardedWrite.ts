@@ -1,6 +1,14 @@
 "use client";
 
 import type { useAccount, useWriteContract } from "wagmi";
+import type { Hash } from "viem";
+
+export class WalletRequestTimeoutError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "WalletRequestTimeoutError";
+  }
+}
 
 // A wallet may stop responding during a chain switch without showing a signature prompt.
 const WALLET_REQUEST_TIMEOUT_MS = 20_000;
@@ -9,7 +17,7 @@ const WALLET_TIMEOUT_MESSAGE =
 
 function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
   return new Promise<T>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(message)), ms);
+    const timer = setTimeout(() => reject(new WalletRequestTimeoutError(message)), ms);
     promise.then(
       (value) => {
         clearTimeout(timer);
@@ -32,7 +40,10 @@ export function createGuardedWrite(
   chainId: number,
   writeContractAsync: ReturnType<typeof useWriteContract>["writeContractAsync"]
 ) {
-  return async (params: Parameters<typeof writeContractAsync>[0]) => {
+  return async (
+    params: Parameters<typeof writeContractAsync>[0],
+    onSubmitted?: (hash: Hash) => void,
+  ) => {
     if (!account.connector?.getChainId || !account.address) throw new Error("Reconnect your wallet before continuing.");
     const liveChainId = await withTimeout(account.connector.getChainId(), WALLET_REQUEST_TIMEOUT_MS,
       WALLET_TIMEOUT_MESSAGE).catch(() => undefined);
@@ -48,7 +59,11 @@ export function createGuardedWrite(
       throw new Error("Wallet account changed or disconnected. Reconnect before continuing.");
     }
     return withTimeout(
-      writeContractAsync(params),
+      writeContractAsync(params).then((hash) => {
+        // Wallets can return a hash after the original prompt timed out.
+        onSubmitted?.(hash);
+        return hash;
+      }),
       WALLET_REQUEST_TIMEOUT_MS,
       WALLET_TIMEOUT_MESSAGE
     );

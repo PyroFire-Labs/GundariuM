@@ -1,14 +1,13 @@
 "use client";
 
 import { useState, useEffect } from "react";
-import { useAccount, useChainId, useSwitchChain } from "wagmi";
+import { useAccount } from "wagmi";
 import { formatUnits } from "viem";
 import { useMintStore } from "@/store/useMintStore";
 import { useMint } from "@/lib/contracts/hooks/useMint";
 import { getMintQuote } from "@/lib/contracts/mintPricing";
 import { CardFrame } from "@/components/card/CardFrame";
 import { ipfsToHttp } from "@/lib/ipfs";
-import { queueModelGeneration } from "@/lib/queueModelGeneration";
 import { TARGET_CHAIN_ID } from "@/lib/targetChain";
 
 type WhitelistProof = { tier: number; proof: `0x${string}`[] };
@@ -16,7 +15,6 @@ type WhitelistProof = { tier: number; proof: `0x${string}`[] };
 export function MintConfirm() {
   const {
     traits,
-    kitbashTraits,
     grant,
     generatedImageBase64,
     reset,
@@ -26,21 +24,26 @@ export function MintConfirm() {
     authorization,
     setMetadataUri,
     setImageIpfsHash,
-    completeMint,
     setError,
     goTo,
-    error: storeError,
+    error,
   } = useMintStore();
 
   const {
-    phase,
-    error: mintError,
+    activity,
+    allowance,
+    pending,
+    canRecover,
+    canCancel,
+    isChecking,
+    recheck,
+    clearCancelledRequest,
+    switchNetwork,
     mintPrice,
     offerActive,
     publicTermsError,
     usdcAddress,
     usdcError,
-    approval,
     approveMint,
     executeMint,
     isAutoVipEligible,
@@ -54,10 +57,8 @@ export function MintConfirm() {
   } = useMint();
 
   const account = useAccount();
-  const chainId = useChainId();
-  const { switchChain } = useSwitchChain();
   const targetChainId = TARGET_CHAIN_ID;
-  const wrongChain = chainId !== targetChainId;
+  const wrongChain = account.isConnected && account.chainId !== targetChainId;
 
   const networkLabel =
     targetChainId === 8453
@@ -69,8 +70,6 @@ export function MintConfirm() {
     targetChainId === 8453
       ? "/whitelist-proofs.mainnet.json"
       : "/whitelist-proofs.sepolia.json";
-
-  const error = storeError ?? mintError;
 
   const [loadedProof, setLoadedProof] = useState<{ address: string; proof: WhitelistProof | null }>();
   const walletAddress = account.address?.toLowerCase();
@@ -118,8 +117,7 @@ export function MintConfirm() {
     authorization.recipient?.toLowerCase() === account.address?.toLowerCase();
   const canApprove = authorized && account.isConnected && !!metadataUri && !!traits &&
     !!usdcAddress && effectivePrice !== undefined;
-  const approvalMatches = phase === "approved" && approval?.address === account.address &&
-    approval?.chainId === chainId && approval?.amount === effectivePrice;
+  const approvalMatches = allowance !== undefined && effectivePrice !== undefined && allowance >= effectivePrice;
 
   const [attempt, setAttempt] = useState(0);
   const name = traits?.name;
@@ -150,17 +148,11 @@ export function MintConfirm() {
     return () => { cancelled = true; clearTimeout(timer); };
   }, [account.address, attempt, metadataUri, name, grant, generatedImageBase64, setImageIpfsHash, setMetadataUri, setError]);
 
-  const handleMint = async () => {
+  const handleMint = () => {
     if (!canApprove || !approvalMatches || !metadataUri || !traits || !quote || !authorization ||
         effectivePrice === undefined || (quote.route === "whitelist" && !eligibleProof)) return;
-    const mint = await executeMint(metadataUri, traits, authorization, quote.route, effectivePrice,
+    void executeMint(metadataUri, traits, authorization, quote.route, effectivePrice,
       eligibleProof?.tier, eligibleProof?.proof);
-    if (mint) {
-      completeMint({ ...mint, chainId });
-      if (process.env.NEXT_PUBLIC_GUNDARIUM_MODEL_GENERATION_ENABLED === "1") {
-        queueModelGeneration(mint.tokenId, chainId, kitbashTraits, traits.secondaryWeapon, traits.tertiaryWeapon);
-      }
-    }
   };
 
   // Prefer the in-memory base64 (instant), but fall back to the IPFS gateway
@@ -174,7 +166,8 @@ export function MintConfirm() {
 
   const shownPrice = effectivePrice === undefined ? "—" : `${formatUnits(effectivePrice, 6)} USDC`;
   const canUpload = !!(name && grant && generatedImageBase64);
-  const isUploading = !!account.address && !metadataUri && !storeError && canUpload;
+  const isUploading = !!account.address && !metadataUri && !error && canUpload;
+  const canAct = activity === "idle" && !pending;
 
   return (
     <div className="w-full max-w-lg flex flex-col gap-5 items-center">
@@ -236,7 +229,7 @@ export function MintConfirm() {
         <p className="text-center text-red-400 text-sm">Couldn&apos;t read the mint price from Base. Please try again.</p>
       )}
 
-      {metadataUri && account.address && !authorized && (
+      {metadataUri && account.address && !authorized && !pending && (
         <div role="alert" className="text-center text-sm">
           {!authorization || expired ? (
             <p>This mint authorization is missing or expired. <button className="underline" onClick={reset}>Start over</button></p>
@@ -268,17 +261,11 @@ export function MintConfirm() {
       )}
 
       {/* Step 2 — Switch network or Approve */}
-      {!!metadataUri && account.isConnected && (phase === "idle" || phase === "error" || phase === "approved") && (
+      {!!metadataUri && account.isConnected && canAct && (
         wrongChain ? (
           <div className="flex flex-col gap-2">
             <button
-              onClick={async () => {
-                try {
-                  await switchChain({ chainId: targetChainId });
-                } catch {
-                  setError(`Please switch to ${networkLabel} manually in your wallet, then reload this page.`);
-                }
-              }}
+              onClick={switchNetwork}
               className="w-full py-3 bg-yellow-500 text-black font-bold font-[family-name:var(--font-orbitron)] text-sm rounded-lg hover:brightness-110 transition-all"
             >
               SWITCH TO {networkLabel.toUpperCase()}
@@ -302,7 +289,7 @@ export function MintConfirm() {
         )
       )}
 
-      {phase === "approving" && (
+      {activity === "approving" && (
         <div className="flex items-center justify-center gap-3 py-3">
           <div className="w-5 h-5 border-2 border-[var(--accent)] border-t-transparent rounded-full animate-spin" />
           <span className="text-[var(--accent)] text-sm font-[family-name:var(--font-orbitron)]">
@@ -312,7 +299,7 @@ export function MintConfirm() {
       )}
 
       {/* Step 3 — Mint */}
-      {approvalMatches && canApprove && (
+      {canAct && approvalMatches && canApprove && (
         <button
           onClick={handleMint}
           className="w-full py-3 bg-[var(--accent-2)] text-white font-bold font-[family-name:var(--font-orbitron)] text-sm rounded-lg hover:brightness-110 transition-all"
@@ -321,7 +308,7 @@ export function MintConfirm() {
         </button>
       )}
 
-      {phase === "minting" && (
+      {activity === "minting" && (
         <div className="flex items-center justify-center gap-3 py-3">
           <div className="w-5 h-5 border-2 border-[var(--accent-2)] border-t-transparent rounded-full animate-spin" />
           <span className="text-[var(--accent-2)] text-sm font-[family-name:var(--font-orbitron)]">
@@ -330,8 +317,34 @@ export function MintConfirm() {
         </div>
       )}
 
+      {activity === "switching" && (
+        <p role="status" className="text-sm">Confirm the network switch in your wallet…</p>
+      )}
+
+      {pending && activity === "idle" && (
+        <div className="flex flex-col items-center gap-2 text-center text-sm">
+          <p role="status" className="text-[var(--accent)]">
+            {canRecover
+              ? `Checking ${networkLabel} for your ${pending.kind === "approval" ? "USDC approval" : "mint"}…`
+              : "Reconnect the wallet that started this transaction to check its status."}
+          </p>
+          {canRecover && (
+            <div className="flex flex-wrap justify-center gap-3">
+              <button type="button" disabled={isChecking} onClick={() => void recheck()}>
+                Check status
+              </button>
+              {canCancel && (
+                <button type="button" disabled={isChecking} onClick={() => void clearCancelledRequest()}>
+                  I cancelled the request in my wallet
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
       <button
-        disabled={isUploading}
+        disabled={isUploading || !canAct}
         onClick={() => goTo("reveal")}
         className="text-[var(--foreground)]/40 text-sm hover:text-[var(--foreground)]/60 transition-colors"
       >

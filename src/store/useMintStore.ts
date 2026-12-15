@@ -1,7 +1,7 @@
 import type { MintAuthorization } from "@/lib/contracts/mintAuthorization";
 import { create } from "zustand";
 import { persist, createJSONStorage } from "zustand/middleware";
-import { isHash, type Hash } from "viem";
+import { isHash, type Address, type Hash, type Hex } from "viem";
 import type { TraitSet, KitbashTraits, TraitRarity } from "@/types/nft";
 
 export type MintStep =
@@ -27,6 +27,18 @@ export interface PendingReroll {
   chainId: number;
 }
 
+export type PendingMintTransaction = {
+  id: string;
+  wallet: Address;
+  chainId: number;
+  authorizationId: Hex;
+  uri: string;
+  hash?: Hash;
+} & (
+  | { kind: "approval"; amount: string }
+  | { kind: "mint"; fromBlock: string }
+);
+
 interface MintReceipt {
   hash: Hash;
   chainId: number;
@@ -48,6 +60,7 @@ interface MintState {
   authorization: MintAuthorization | null;
   mintedTokenId: bigint | null;
   mintReceipt: MintReceipt | null;
+  pendingMintTransaction: PendingMintTransaction | null;
   error: string | null;
   // A reroll() burn that is confirmed on-chain but whose generation hasn't
   // succeeded yet. Lives here rather than in useReroll's local state because
@@ -95,6 +108,7 @@ const initialState = {
   authorization: null,
   mintedTokenId: null,
   mintReceipt: null,
+  pendingMintTransaction: null as PendingMintTransaction | null,
   error: null,
   pendingReroll: null as PendingReroll | null,
   paidPreview: null as PendingReroll | null,
@@ -148,6 +162,7 @@ export const useMintStore = create<MintState>()(
       completeMint: ({ tokenId, hash, chainId }) => set({
         mintedTokenId: tokenId,
         mintReceipt: { hash, chainId },
+        pendingMintTransaction: null,
         step: "success",
         error: null,
       }),
@@ -194,6 +209,7 @@ export const useMintStore = create<MintState>()(
           authorization: state.authorization,
           pendingReroll: state.pendingReroll ?? (state.metadataUri ? null : state.paidPreview),
           mintReceipt: state.mintReceipt,
+          pendingMintTransaction: state.pendingMintTransaction,
           mintedTokenId:
             state.mintedTokenId !== null
               ? state.mintedTokenId.toString()
