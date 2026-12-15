@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { persist, createJSONStorage } from "zustand/middleware";
 import type { TraitSet, KitbashTraits, TraitRarity } from "@/types/nft";
+import type { Address, Hash } from "viem";
 
 export type MintStep =
   | "idle"
@@ -25,6 +26,17 @@ export interface PendingReroll {
   chainId: number;
 }
 
+export type PendingMintTransaction = {
+  id: string;
+  chainId: number;
+  walletAddress: Address;
+  tokenUri: string;
+  hash?: Hash;
+} & (
+  | { kind: "approval"; amount: string }
+  | { kind: "mint"; fromBlock: string }
+);
+
 interface MintState {
   step: MintStep;
   faction: string | null;
@@ -38,6 +50,8 @@ interface MintState {
   imageIpfsHash: string | null;
   metadataUri: string | null;
   mintedTokenId: bigint | null;
+  mintedChainId: number | null;
+  pendingMintTransaction: PendingMintTransaction | null;
   error: string | null;
   // A reroll() burn that is confirmed on-chain but whose generation hasn't
   // succeeded yet. Lives here rather than in useReroll's local state because
@@ -79,6 +93,8 @@ const initialState = {
   imageIpfsHash: null,
   metadataUri: null,
   mintedTokenId: null,
+  mintedChainId: null,
+  pendingMintTransaction: null,
   error: null,
   pendingReroll: null as PendingReroll | null,
 };
@@ -167,6 +183,8 @@ export const useMintStore = create<MintState>()(
           metadataUri: state.metadataUri,
           // Persisted deliberately — surviving a reload is the entire point.
           pendingReroll: state.pendingReroll,
+          pendingMintTransaction: state.pendingMintTransaction,
+          mintedChainId: state.mintedChainId,
           mintedTokenId:
             state.mintedTokenId !== null
               ? state.mintedTokenId.toString()

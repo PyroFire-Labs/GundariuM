@@ -1,27 +1,45 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { getConnection } from "@wagmi/core";
 import {
   useWriteContract,
   usePublicClient,
-  useChainId,
   useAccount,
+  useConfig,
   useReadContract,
+  useSwitchChain,
 } from "wagmi";
-import { erc20Abi } from "viem";
+import {
+  BaseError,
+  erc20Abi,
+  isAddressEqual,
+  parseAbiItem,
+  parseEventLogs,
+  TransactionReceiptNotFoundError,
+  WaitForTransactionReceiptTimeoutError,
+  zeroAddress,
+  type Address,
+  type Hash,
+  type TransactionReceipt,
+} from "viem";
+import { base, baseSepolia } from "viem/chains";
 import { GUNPLA_CARD_ABI } from "@/lib/contracts/abis/GunplaCard";
 import { getContracts } from "@/lib/contracts/addresses";
-import { createGuardedWrite } from "@/lib/contracts/guardedWrite";
+import { createGuardedWrite, WalletRequestTimeoutError } from "@/lib/contracts/guardedWrite";
+import { ipfsToHttp } from "@/lib/ipfs";
+import { queueModelGeneration } from "@/lib/queueModelGeneration";
+import { useMintStore, type PendingMintTransaction } from "@/store/useMintStore";
 import type { TraitSet, ArmorType } from "@/types/nft";
 import { rarityToIndex } from "@/types/nft";
 
-export type MintPhase =
-  | "idle"
-  | "approving"
-  | "approved"
-  | "minting"
-  | "done"
-  | "error";
+const MINT_CHAIN_ID = Number(process.env.NEXT_PUBLIC_CHAIN_ID ?? baseSepolia.id);
+const NETWORK_LABEL = MINT_CHAIN_ID === base.id
+  ? base.name
+  : MINT_CHAIN_ID === baseSepolia.id ? baseSepolia.name : `Chain ${MINT_CHAIN_ID}`;
+const USDC = process.env.NEXT_PUBLIC_USDC_ADDRESS as Address;
+const MINT_LOG_RANGE = 1_900n;
 
 const ARMOR_TYPE_MAP: Record<ArmorType, number> = {
   Standard: 0,
@@ -32,8 +50,9 @@ const ARMOR_TYPE_MAP: Record<ArmorType, number> = {
   "Luna Titanium": 5,
 };
 
-const TRANSFER_SIG =
-  "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef";
+const MINT_TRANSFER = parseAbiItem(
+  "event Transfer(address indexed from, address indexed to, uint256 indexed tokenId)",
+);
 
 // Streme's stGNRM receipt token (Base mainnet) — mirrors the STGNRM constant
 // checked on-chain by GunplaCard.mintCardAutoVip.
@@ -64,30 +83,171 @@ function traitsToOnchain(traits: TraitSet) {
   };
 }
 
-export function useMint() {
-  const [phase, setPhase] = useState<MintPhase>("idle");
-  const [error, setError] = useState<string | null>(null);
+type MintClient = NonNullable<ReturnType<typeof usePublicClient>>;
+type MintMethod =
+  | { kind: "public" }
+  | { kind: "whitelist"; tier: number; proof: Hash[] }
+  | { kind: "auto-vip" };
+type MintRecovery =
+  | { kind: "pending"; fromBlock?: string }
+  | { kind: "approved" }
+  | { kind: "minted"; tokenId: bigint }
+  | { kind: "failed"; message: string };
 
-  const chainId = useChainId();
-  const publicClient = usePublicClient();
+function readAllowance(client: MintClient, owner: Address, spender: Address) {
+  return client.readContract({
+    address: USDC,
+    abi: erc20Abi,
+    functionName: "allowance",
+    args: [owner, spender],
+  });
+}
+
+async function readReceipt(client: MintClient, hash: Hash) {
+  try {
+    return await client.getTransactionReceipt({ hash });
+  } catch (error) {
+    if (error instanceof TransactionReceiptNotFoundError) return null;
+    throw error;
+  }
+}
+
+async function waitForPendingReceipt(client: MintClient, hash: Hash) {
+  try {
+    return await client.waitForTransactionReceipt({ hash, timeout: 3_500 });
+  } catch (error) {
+    if (error instanceof WaitForTransactionReceiptTimeoutError) return null;
+    throw error;
+  }
+}
+
+function mintedCardId(receipt: TransactionReceipt, card: Address, recipient: Address) {
+  if (receipt.status !== "success") return undefined;
+  return parseEventLogs({
+    abi: [MINT_TRANSFER],
+    logs: receipt.logs.filter((log) => isAddressEqual(log.address, card)),
+    eventName: "Transfer",
+  }).find(({ args }) =>
+    isAddressEqual(args.from, zeroAddress) && isAddressEqual(args.to, recipient)
+  )?.args.tokenId;
+}
+
+async function checkMintTransaction(
+  client: MintClient,
+  card: Address,
+  pending: PendingMintTransaction,
+): Promise<MintRecovery> {
+  const { walletAddress, hash } = pending;
+  if (pending.kind === "approval") {
+    // Allowance is the result that matters, even if the wallet never gave us
+    // the approval hash or the transaction was sped up.
+    const allowance = await readAllowance(client, walletAddress, card);
+    if (allowance >= BigInt(pending.amount)) return { kind: "approved" };
+    if (hash && await waitForPendingReceipt(client, hash)) {
+      if (await readAllowance(client, walletAddress, card) >= BigInt(pending.amount)) {
+        return { kind: "approved" };
+      }
+      return { kind: "failed", message: "USDC approval did not grant enough allowance. You can try again." };
+    }
+    return { kind: "pending" };
+  }
+
+  const receipt = hash ? await waitForPendingReceipt(client, hash) : null;
+  if (receipt) {
+    if (receipt.status === "reverted") {
+      return { kind: "failed", message: "Your mint reverted onchain. You can try again." };
+    }
+    const tokenId = mintedCardId(receipt, card, walletAddress);
+    if (tokenId !== undefined) {
+      // A speed-up can change the hash. A replacement can change the call.
+      const uri = receipt.transactionHash === hash ? pending.tokenUri : await client.readContract({
+        address: card,
+        abi: GUNPLA_CARD_ABI,
+        functionName: "tokenURI",
+        args: [tokenId],
+        blockNumber: receipt.blockNumber,
+      });
+      if (uri === pending.tokenUri) return { kind: "minted", tokenId };
+    }
+    return { kind: "failed", message: "The transaction confirmed without minting a Gundar-Frame to this wallet." };
+  }
+
+  // A wallet bridge may lose the hash entirely. Look for an actual mint to
+  // this wallet, match this draft's URI, and confirm its transaction receipt.
+  const latestBlock = await client.getBlockNumber({ cacheTime: 0 });
+  const fromBlock = BigInt(pending.fromBlock);
+  if (latestBlock < fromBlock) return { kind: "pending" };
+  const toBlock = latestBlock - fromBlock >= MINT_LOG_RANGE
+    ? fromBlock + MINT_LOG_RANGE - 1n
+    : latestBlock;
+  const logs = await client.getLogs({
+    address: card,
+    event: MINT_TRANSFER,
+    args: { from: zeroAddress, to: walletAddress },
+    fromBlock,
+    toBlock,
+    strict: true,
+  });
+  for (const log of logs) {
+    const uri = await client.readContract({
+      address: card,
+      abi: GUNPLA_CARD_ABI,
+      functionName: "tokenURI",
+      args: [log.args.tokenId],
+      blockNumber: log.blockNumber,
+    });
+    if (uri !== pending.tokenUri) continue;
+    const recovered = await readReceipt(client, log.transactionHash);
+    if (!recovered) return { kind: "pending" };
+    if (mintedCardId(recovered, card, walletAddress) === log.args.tokenId) {
+      return { kind: "minted", tokenId: log.args.tokenId };
+    }
+  }
+  // Keep an overlap at the chain tip for RPC indexing lag or a short reorg.
+  const nextBlock = toBlock < latestBlock - 8n ? toBlock + 1n : toBlock - 8n;
+  return { kind: "pending", fromBlock: nextBlock > fromBlock ? nextBlock.toString() : undefined };
+}
+
+function walletSubmissionUncertain(error: unknown) {
+  if (error instanceof WalletRequestTimeoutError) return true;
+  const isTransportError = (cause: unknown) =>
+    cause instanceof Error && ["TimeoutError", "HttpRequestError", "WebSocketRequestError"].includes(cause.name);
+  return isTransportError(error) || (error instanceof BaseError && isTransportError(error.walk(isTransportError)));
+}
+
+export function useMint() {
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const submitting = useRef(false);
+  const metadataUri = useMintStore((state) => state.metadataUri);
+  const pending = useMintStore((state) => state.pendingMintTransaction);
+  const setError = useMintStore((state) => state.setError);
+  const config = useConfig();
+  const account = useAccount();
+  const { mutateAsync: switchChain } = useSwitchChain();
+  const publicClient = usePublicClient({ chainId: MINT_CHAIN_ID });
   const { writeContractAsync } = useWriteContract();
 
   let contracts: ReturnType<typeof getContracts> | null = null;
   try {
-    contracts = getContracts(chainId);
+    contracts = getContracts(MINT_CHAIN_ID);
   } catch {
     // unsupported chain — contracts will be null
   }
 
-  const usdcAddress = process.env
-    .NEXT_PUBLIC_USDC_ADDRESS as `0x${string}`;
-
-  const account = useAccount();
-  const guardedWrite = createGuardedWrite(account, chainId, writeContractAsync);
+  const card = contracts?.gunplaCard;
+  const cardRead = { address: card, abi: GUNPLA_CARD_ABI, chainId: MINT_CHAIN_ID };
+  const guardedWrite = createGuardedWrite(account, MINT_CHAIN_ID, writeContractAsync);
+  const { data: allowance, refetch: refetchAllowance } = useReadContract({
+    address: USDC,
+    abi: erc20Abi,
+    functionName: "allowance",
+    args: account.address && card ? [account.address, card] : undefined,
+    chainId: MINT_CHAIN_ID,
+    query: { enabled: !!account.address && !!card && !!USDC },
+  });
 
   const { data: mintPriceData } = useReadContract({
-    address: contracts?.gunplaCard,
-    abi: GUNPLA_CARD_ABI,
+    ...cardRead,
     functionName: "mintPriceUsdc",
     query: { enabled: !!contracts },
   });
@@ -96,41 +256,35 @@ export function useMint() {
   const mintPrice = mintPriceData ?? BigInt(5_000_000);
 
   const { data: currentPhase } = useReadContract({
-    address: contracts?.gunplaCard,
-    abi: GUNPLA_CARD_ABI,
+    ...cardRead,
     functionName: "mintPhase",
   });
 
   const { data: wlMintCount } = useReadContract({
-    address: contracts?.gunplaCard,
-    abi: GUNPLA_CARD_ABI,
+    ...cardRead,
     functionName: "whitelistMintCount",
     args: account.address ? [account.address] : undefined,
   });
 
   const { data: mintCap } = useReadContract({
-    address: contracts?.gunplaCard,
-    abi: GUNPLA_CARD_ABI,
+    ...cardRead,
     functionName: "whitelistMintCap",
   });
 
   const { data: vipPrice } = useReadContract({
-    address: contracts?.gunplaCard,
-    abi: GUNPLA_CARD_ABI,
+    ...cardRead,
     functionName: "tierPrice",
     args: [1],
   });
 
   const { data: wlPrice } = useReadContract({
-    address: contracts?.gunplaCard,
-    abi: GUNPLA_CARD_ABI,
+    ...cardRead,
     functionName: "tierPrice",
     args: [2],
   });
 
   const { data: ownedCardCount } = useReadContract({
-    address: contracts?.gunplaCard,
-    abi: GUNPLA_CARD_ABI,
+    ...cardRead,
     functionName: "balanceOf",
     args: account.address ? [account.address] : undefined,
     query: { enabled: !!contracts && !!account.address },
@@ -144,181 +298,222 @@ export function useMint() {
     functionName: "balanceOf",
     args: account.address ? [account.address] : undefined,
     chainId: 8453,
-    query: { enabled: chainId === 8453 && !!account.address },
+    query: { enabled: MINT_CHAIN_ID === base.id && !!account.address },
   });
 
   const isAutoVipEligible =
     (ownedCardCount ?? 0n) > 0n && (stgnrmBalance ?? 0n) > 0n;
 
-  const approveMint = async (priceOverride?: bigint) => {
-    if (!contracts) return;
-    try {
-      setError(null);
-      setPhase("approving");
-      const hash = await guardedWrite({
-        address: usdcAddress,
-        abi: erc20Abi,
-        functionName: "approve",
-        args: [contracts.gunplaCard, priceOverride ?? mintPrice],
-      });
-      const receipt = await publicClient!.waitForTransactionReceipt({ hash });
-      // waitForTransactionReceipt resolves normally on a revert too — it
-      // doesn't throw. Without this check a reverted approve() still
-      // showed "approved", letting the mint step proceed against an
-      // allowance that was never actually granted.
-      if (receipt.status === "reverted") {
-        setError("Approval transaction reverted on-chain — please try again");
-        setPhase("error");
-        return;
+  const canRecover = !!(
+    pending && publicClient && card && account.address &&
+    pending.chainId === MINT_CHAIN_ID && pending.tokenUri === metadataUri &&
+    isAddressEqual(pending.walletAddress, account.address)
+  );
+  const recovery = useQuery({
+    queryKey: ["mint-transaction", pending?.id, pending?.hash],
+    enabled: canRecover,
+    queryFn: () => checkMintTransaction(publicClient!, card!, pending!),
+    refetchInterval: (query) =>
+      !query.state.data || query.state.data.kind === "pending" ? 4_000 : false,
+    retry: false,
+  });
+  const { data: outcome, refetch: recheck } = recovery;
+
+  useEffect(() => {
+    if (!pending || !canRecover || !outcome) return;
+    const draft = useMintStore.getState();
+    const current = draft.pendingMintTransaction;
+    if (current?.id !== pending.id || current.hash !== pending.hash) return;
+
+    if (outcome.kind === "pending") {
+      if (current.kind === "mint" && outcome.fromBlock && outcome.fromBlock !== current.fromBlock) {
+        useMintStore.setState({ pendingMintTransaction: { ...current, fromBlock: outcome.fromBlock } });
       }
-      setPhase("approved");
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Approval failed");
-      setPhase("error");
+      return;
     }
-  };
-
-  const executeMint = async (
-    tokenUri: string,
-    traits: TraitSet
-  ): Promise<bigint | null> => {
-    if (!account.address || !contracts) return null;
-    try {
-      setPhase("minting");
-      const hash = await guardedWrite({
-        address: contracts.gunplaCard,
-        abi: GUNPLA_CARD_ABI,
-        functionName: "mintCard",
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        args: [account.address, tokenUri, traitsToOnchain(traits) as any],
+    if (outcome.kind === "minted") {
+      useMintStore.setState({
+        pendingMintTransaction: null,
+        mintedChainId: pending.chainId,
+        mintedTokenId: outcome.tokenId,
+        step: "success",
+        error: null,
       });
-      const receipt = await publicClient!.waitForTransactionReceipt({ hash });
-      // waitForTransactionReceipt resolves normally on a revert too — it
-      // doesn't throw. Without this check a reverted mint still showed
-      // "done" and returned null (a reverted tx emits no logs, so the
-      // Transfer lookup below always misses), which the reveal screen
-      // could easily read as "minted, but no tokenId" instead of "the
-      // mint never actually happened."
-      if (receipt.status === "reverted") {
-        setError("Mint transaction reverted on-chain — please try again");
-        setPhase("error");
-        return null;
+      if (draft.traits) {
+        queueModelGeneration(
+          outcome.tokenId,
+          pending.chainId,
+          draft.kitbashTraits,
+          draft.traits.secondaryWeapon,
+          draft.traits.tertiaryWeapon,
+          draft.imageIpfsHash ? ipfsToHttp(`ipfs://${draft.imageIpfsHash}`) : "",
+        );
       }
-      setPhase("done");
-
-      // Parse tokenId from Transfer(from, to, tokenId) event
-      const transferLog = receipt.logs.find(
-        (log) =>
-          log.address.toLowerCase() === contracts!.gunplaCard.toLowerCase() &&
-          log.topics[0] === TRANSFER_SIG
-      );
-      if (transferLog?.topics[3]) {
-        return BigInt(transferLog.topics[3]);
-      }
-      return null;
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Mint failed");
-      setPhase("error");
-      return null;
+      return;
     }
-  };
+    if (outcome.kind === "approved") void refetchAllowance();
+    useMintStore.setState({
+      pendingMintTransaction: null,
+      error: outcome.kind === "failed" ? outcome.message : null,
+    });
+  }, [canRecover, outcome, pending, refetchAllowance]);
 
-  async function executeWhitelistMint(
-    tokenUri: string,
-    traits: TraitSet,
-    tier: number,
-    proof: `0x${string}`[]
-  ): Promise<bigint | null> {
-    if (!contracts || !publicClient) return null;
-    setPhase("minting");
-    setError(null);
-    try {
-      const onchainTraits = traitsToOnchain(traits);
-      const hash = await guardedWrite({
-        address: contracts.gunplaCard,
-        abi: GUNPLA_CARD_ABI,
-        functionName: "mintCardWhitelist",
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        args: [account.address!, tokenUri, onchainTraits as any, tier, proof],
-      });
-      const receipt = await publicClient.waitForTransactionReceipt({ hash });
-      if (receipt.status === "reverted") {
-        setError("Mint transaction reverted on-chain — please try again");
-        setPhase("error");
-        return null;
-      }
-      const transferLog = receipt.logs.find(
-        (l) =>
-          l.address.toLowerCase() === contracts!.gunplaCard.toLowerCase() &&
-          l.topics[0] === TRANSFER_SIG
-      );
-      const tokenId =
-        transferLog && transferLog.topics[3]
-          ? BigInt(transferLog.topics[3])
-          : null;
-      setPhase("done");
-      return tokenId;
-    } catch (e: unknown) {
-      const msg = e instanceof Error ? e.message : "Mint failed";
-      setError(msg);
-      setPhase("error");
-      return null;
+  function verifyWallet(walletAddress: Address) {
+    const connected = getConnection(config);
+    if (
+      !connected.address || !isAddressEqual(connected.address, walletAddress) ||
+      connected.connector?.uid !== account.connector?.uid
+    ) {
+      throw new Error("Your connected wallet changed. Try again with the wallet you want to mint from.");
     }
   }
 
-  const executeAutoVipMint = async (
-    tokenUri: string,
-    traits: TraitSet
-  ): Promise<bigint | null> => {
-    if (!account.address || !contracts) return null;
-    try {
-      setPhase("minting");
-      setError(null);
-      const hash = await guardedWrite({
-        address: contracts.gunplaCard,
-        abi: GUNPLA_CARD_ABI,
-        functionName: "mintCardAutoVip",
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        args: [account.address, tokenUri, traitsToOnchain(traits) as any],
-      });
-      const receipt = await publicClient!.waitForTransactionReceipt({ hash });
-      if (receipt.status === "reverted") {
-        setError("Mint transaction reverted on-chain — please try again");
-        setPhase("error");
-        return null;
-      }
-      setPhase("done");
-
-      const transferLog = receipt.logs.find(
-        (log) =>
-          log.address.toLowerCase() === contracts!.gunplaCard.toLowerCase() &&
-          log.topics[0] === TRANSFER_SIG
-      );
-      if (transferLog?.topics[3]) {
-        return BigInt(transferLog.topics[3]);
-      }
-      return null;
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Mint failed");
-      setPhase("error");
-      return null;
+  async function runWalletAction(
+    action?: (walletAddress: Address, client: MintClient, card: Address) => Promise<void>,
+  ) {
+    if (submitting.current || useMintStore.getState().pendingMintTransaction) return;
+    const { connector, address } = account;
+    if (!address || !connector) {
+      setError("Connect a wallet to continue.");
+      return;
     }
-  };
+
+    submitting.current = true;
+    setIsSubmitting(true);
+    setError(null);
+    try {
+      // Wagmi's configured chain can still be Base while the wallet is on Ethereum.
+      if (!action || await connector.getChainId() !== MINT_CHAIN_ID) {
+        try {
+          await switchChain({ chainId: MINT_CHAIN_ID, connector });
+          if (await connector.getChainId() !== MINT_CHAIN_ID) {
+            throw new Error("The wallet did not switch networks.");
+          }
+        } catch {
+          throw new Error(`Select ${NETWORK_LABEL} in your wallet and try again.`);
+        }
+      }
+      verifyWallet(address);
+      if (action) {
+        if (!metadataUri || !publicClient || !card || !USDC) {
+          throw new Error("Minting is unavailable right now. Please try again in a moment.");
+        }
+        await action(address, publicClient, card);
+      }
+    } catch (error) {
+      setError(error instanceof Error ? error.message : "The wallet request failed.");
+    } finally {
+      submitting.current = false;
+      setIsSubmitting(false);
+    }
+  }
+
+  async function submit(
+    transaction: PendingMintTransaction,
+    params: Parameters<typeof guardedWrite>[0],
+  ) {
+    verifyWallet(transaction.walletAddress);
+    const draft = useMintStore.getState();
+    if (draft.metadataUri !== transaction.tokenUri || draft.pendingMintTransaction) return;
+    useMintStore.setState({ pendingMintTransaction: transaction });
+
+    try {
+      await guardedWrite({
+        ...params,
+        account: transaction.walletAddress,
+        chainId: transaction.chainId,
+        connector: account.connector,
+      }, (hash) => {
+        const current = useMintStore.getState().pendingMintTransaction;
+        if (current?.id === transaction.id) {
+          useMintStore.setState({ pendingMintTransaction: { ...current, hash } });
+        }
+      });
+    } catch (error) {
+      const current = useMintStore.getState().pendingMintTransaction;
+      if (current?.id !== transaction.id || current.hash || walletSubmissionUncertain(error)) return;
+      useMintStore.setState({ pendingMintTransaction: null });
+      throw error;
+    }
+  }
+
+  function approveMint(amount: bigint) {
+    return runWalletAction(async (walletAddress, client, card) => {
+      if (await readAllowance(client, walletAddress, card) >= amount) {
+        await refetchAllowance();
+        return;
+      }
+      await submit({
+        id: crypto.randomUUID(),
+        kind: "approval",
+        chainId: MINT_CHAIN_ID,
+        walletAddress,
+        tokenUri: metadataUri!,
+        amount: amount.toString(),
+      }, {
+        address: USDC,
+        abi: erc20Abi,
+        functionName: "approve",
+        args: [card, amount],
+      });
+    });
+  }
+
+  function executeMint(traits: TraitSet, amount: bigint, method: MintMethod) {
+    return runWalletAction(async (walletAddress, client, card) => {
+      const tokenUri = metadataUri!;
+      if (await readAllowance(client, walletAddress, card) < amount) {
+        void refetchAllowance();
+        throw new Error("Approve the current USDC mint price before continuing.");
+      }
+      const fromBlock = await client.getBlockNumber({ cacheTime: 0 }) + 1n;
+      const cardArgs = [walletAddress, tokenUri, traitsToOnchain(traits)] as const;
+      const request = method.kind === "whitelist"
+        ? { functionName: "mintCardWhitelist", args: [...cardArgs, method.tier, method.proof] as const } as const
+        : { functionName: method.kind === "auto-vip" ? "mintCardAutoVip" : "mintCard", args: cardArgs } as const;
+      await submit({
+        id: crypto.randomUUID(),
+        kind: "mint",
+        chainId: MINT_CHAIN_ID,
+        walletAddress,
+        tokenUri,
+        fromBlock: fromBlock.toString(),
+      }, {
+        address: card,
+        abi: GUNPLA_CARD_ABI,
+        ...request,
+      });
+    });
+  }
+
+  async function clearCancelledRequest() {
+    if (!pending || pending.hash || !canRecover || submitting.current) return;
+    const check = await recheck({ cancelRefetch: false });
+    const current = useMintStore.getState().pendingMintTransaction;
+    if (current?.id === pending.id && !current.hash && !check.isError && check.data?.kind === "pending") {
+      useMintStore.setState({ pendingMintTransaction: null, error: null });
+    }
+  }
 
   return {
-    phase,
-    error,
-    mintPrice,
-    contracts,
+    allowance,
     approveMint,
-    executeMint,
-    executeWhitelistMint,
-    executeAutoVipMint,
-    isAutoVipEligible,
+    canRecover,
     currentPhase: currentPhase as number | undefined,
+    executeMint,
+    isAutoVipEligible,
+    isChecking: recovery.isFetching,
+    isSubmitting,
+    mintPrice,
+    networkLabel: NETWORK_LABEL,
+    pending,
+    clearCancelledRequest,
+    recheck,
+    switchNetwork: () => runWalletAction(),
+    targetChainId: MINT_CHAIN_ID,
+    vipPrice: vipPrice as bigint | undefined,
     whitelistMintCount: wlMintCount as bigint | undefined,
     whitelistMintCap: mintCap as bigint | undefined,
-    vipPrice: vipPrice as bigint | undefined,
     wlPrice: wlPrice as bigint | undefined,
   };
 }

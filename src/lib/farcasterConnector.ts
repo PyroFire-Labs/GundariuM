@@ -47,15 +47,32 @@ export const farcasterConnector = createConnector((config) => ({
     const chain = config.chains.find((c) => c.id === chainId);
     if (!chain) throw new Error(`Chain ${chainId} not configured`);
     const provider = await getFarcasterProvider();
+    const hexChainId = `0x${chainId.toString(16)}`;
+    const switchNetwork = () => provider.request({
+      method: "wallet_switchEthereumChain",
+      params: [{ chainId: hexChainId }],
+    });
     try {
+      await switchNetwork();
+    } catch (error) {
+      const rpcError = error as { code?: number; data?: { originalError?: { code?: number } } } | null;
+      if (rpcError?.code !== 4902 && rpcError?.data?.originalError?.code !== 4902) throw error;
       await provider.request({
-        method: "wallet_switchEthereumChain",
-        params: [{ chainId: `0x${chainId.toString(16)}` }],
+        method: "wallet_addEthereumChain",
+        params: [{
+          chainId: hexChainId,
+          chainName: chain.name,
+          nativeCurrency: chain.nativeCurrency,
+          rpcUrls: chain.rpcUrls.default.http,
+          blockExplorerUrls: chain.blockExplorers ? [chain.blockExplorers.default.url] : undefined,
+        }],
       });
-      config.emitter.emit("change", { chainId });
-    } catch {
-      // provider may not support switching
+      if (await this.getChainId() !== chainId) await switchNetwork();
     }
+    if (await this.getChainId() !== chainId) {
+      throw new Error(`Select ${chain.name} in your wallet and try again.`);
+    }
+    config.emitter.emit("change", { chainId });
     return chain;
   },
 

@@ -1,39 +1,42 @@
 "use client";
 
 import { useState, useEffect } from "react";
-import { useAccount, useChainId, useSwitchChain } from "wagmi";
+import { useAccount } from "wagmi";
 import { useMintStore } from "@/store/useMintStore";
 import { useMint } from "@/lib/contracts/hooks/useMint";
 import { CardFrame } from "@/components/card/CardFrame";
 import { ipfsToHttp } from "@/lib/ipfs";
-import { queueModelGeneration } from "@/lib/queueModelGeneration";
 
 export function MintConfirm() {
   const {
     traits,
-    kitbashTraits,
     generatedImageBase64,
     generatedImageMimeType,
     imageIpfsHash,
     metadataUri,
     setMetadataUri,
     setImageIpfsHash,
-    setMintedTokenId,
     setError,
     goTo,
     error: storeError,
   } = useMintStore();
 
   const {
-    phase,
-    error: mintError,
+    allowance,
+    canRecover,
+    clearCancelledRequest,
+    isChecking,
+    isSubmitting,
     mintPrice,
     approveMint,
     executeMint,
-    executeWhitelistMint,
-    executeAutoVipMint,
     isAutoVipEligible,
     currentPhase,
+    networkLabel,
+    pending,
+    recheck,
+    switchNetwork,
+    targetChainId,
     whitelistMintCount,
     whitelistMintCap,
     vipPrice,
@@ -41,26 +44,21 @@ export function MintConfirm() {
   } = useMint();
 
   const account = useAccount();
-  const chainId = useChainId();
-  const { switchChain } = useSwitchChain();
-  const targetChainId = Number(process.env.NEXT_PUBLIC_CHAIN_ID ?? 84532);
-  const wrongChain = chainId !== targetChainId;
-
-  const networkLabel =
-    targetChainId === 8453
-      ? "Base"
-      : targetChainId === 84532
-        ? "Base Sepolia"
-        : `Chain ${targetChainId}`;
+  const walletAddress = account.address?.toLowerCase();
+  const wrongChain = account.isConnected && account.chainId !== targetChainId;
   const proofsFile =
     targetChainId === 8453
       ? "/whitelist-proofs.mainnet.json"
       : "/whitelist-proofs.sepolia.json";
 
-  const error = storeError ?? mintError;
-
   // Whitelist proof loading
-  const [proofData, setProofData] = useState<{ tier: number; proof: string[] } | null>(null);
+  const [walletProof, setWalletProof] = useState<{
+    walletAddress: string;
+    proofsFile: string;
+    data: { tier: number; proof: `0x${string}`[] } | null;
+  } | null>(null);
+  const proofLoaded = walletProof?.walletAddress === walletAddress && walletProof?.proofsFile === proofsFile;
+  const proofData = proofLoaded ? walletProof.data : null;
 
   // Load whitelist proof for the connected wallet regardless of mint phase.
   // After the contract upgrade in feat/wl-mint-during-public-phase, VIPs can
@@ -70,22 +68,27 @@ export function MintConfirm() {
   // executeWhitelistMint() call at handleMint() is what would fail, and it's
   // gated below.
   useEffect(() => {
-    if (!account.address) return;
-    fetch(proofsFile)
+    if (!walletAddress) return;
+    const controller = new AbortController();
+    fetch(proofsFile, { signal: controller.signal })
       .then((r) => r.json())
       .then((data) => {
-        const entry = data.proofs?.[account.address!.toLowerCase()];
-        if (entry) setProofData(entry);
+        if (!controller.signal.aborted) {
+          setWalletProof({ walletAddress, proofsFile, data: data.proofs?.[walletAddress] ?? null });
+        }
       })
-      .catch(() => {});
-  }, [account.address, proofsFile]);
+      .catch(() => {
+        if (!controller.signal.aborted) setWalletProof({ walletAddress, proofsFile, data: null });
+      });
+    return () => controller.abort();
+  }, [walletAddress, proofsFile]);
 
   // VIP/WL tier price applies whenever the wallet has a valid proof and the
   // contract isn't paused — i.e. WHITELIST or PUBLIC phase post-upgrade.
   // Auto-VIP is the additive fallback for wallets with no whitelist proof
   // that already own a card and are staking GNRM — same gating (not
   // paused) as mintCardAutoVip enforces on-chain.
-  const autoVipUsable = isAutoVipEligible && currentPhase !== 0;
+  const autoVipUsable = isAutoVipEligible && currentPhase !== undefined && currentPhase !== 0;
 
   const effectivePrice = proofData && currentPhase !== 0
     ? (proofData.tier === 1 ? vipPrice : wlPrice) ?? mintPrice
@@ -127,31 +130,12 @@ export function MintConfirm() {
     }
   };
 
-  const handleMint = async () => {
+  const handleMint = () => {
     if (!metadataUri || !traits) return;
-    let tokenId: bigint | null = null;
-    // Use the whitelist mint path whenever the wallet has a valid proof and
-    // the contract isn't paused. Post-upgrade, this works in both WHITELIST
-    // and PUBLIC phases (VIPs keep their tier discount even after public mint
-    // opens). Public mintCard() is the fallback for non-whitelisted wallets
-    // and only succeeds in PUBLIC phase.
-    if (proofData && currentPhase !== 0) {
-      tokenId = await executeWhitelistMint(
-        metadataUri,
-        traits,
-        proofData.tier,
-        proofData.proof as `0x${string}`[]
-      );
-    } else if (autoVipUsable) {
-      tokenId = await executeAutoVipMint(metadataUri, traits);
-    } else {
-      tokenId = await executeMint(metadataUri, traits);
-    }
-    if (tokenId !== null) {
-      setMintedTokenId(tokenId);
-      goTo("success");
-      queueModelGeneration(tokenId, chainId, kitbashTraits, traits.secondaryWeapon, traits.tertiaryWeapon);
-    }
+    const method = proofData
+      ? { kind: "whitelist", tier: proofData.tier, proof: proofData.proof } as const
+      : { kind: autoVipUsable ? "auto-vip" : "public" } as const;
+    void executeMint(traits, effectivePrice, method);
   };
 
   // Prefer the in-memory base64 (instant), but fall back to the IPFS gateway
@@ -165,6 +149,11 @@ export function MintConfirm() {
 
   const usdcAmount = effectivePrice ? Number(effectivePrice) / 1_000_000 : 5;
   const isUploading = !metadataUri && !storeError;
+  const approved = allowance !== undefined && allowance >= effectivePrice;
+  const canSubmit = !!(
+    account.isConnected && metadataUri && proofLoaded &&
+    (currentPhase === 2 || (currentPhase === 1 && (proofData || autoVipUsable)))
+  );
 
   return (
     <div className="w-full max-w-lg flex flex-col gap-5 items-center">
@@ -218,11 +207,6 @@ export function MintConfirm() {
         </p>
       )}
 
-      {/* Error */}
-      {error && (
-        <p className="text-red-400 text-sm text-center px-2">{error}</p>
-      )}
-
       {/* Step 1 — IPFS uploading */}
       {isUploading && (
         <div className="flex items-center justify-center gap-3 py-2">
@@ -233,30 +217,32 @@ export function MintConfirm() {
         </div>
       )}
 
-      {/* Step 2 — Switch network or Approve */}
-      {!isUploading && phase === "idle" && (
+      {/* Step 2 — Switch network or continue with the current allowance */}
+      {!isUploading && !pending && !isSubmitting && (
         wrongChain ? (
           <div className="flex flex-col gap-2">
             <button
-              onClick={async () => {
-                try {
-                  await switchChain({ chainId: targetChainId });
-                } catch {
-                  setError(`Please switch to ${networkLabel} manually in your wallet, then reload this page.`);
-                }
-              }}
+              onClick={switchNetwork}
               className="w-full py-3 bg-yellow-500 text-black font-bold font-[family-name:var(--font-orbitron)] text-sm rounded-lg hover:brightness-110 transition-all"
             >
               SWITCH TO {networkLabel.toUpperCase()}
             </button>
             <p className="text-xs text-[var(--foreground)]/40 text-center">
-              If switching fails, manually select {networkLabel} (chainId {targetChainId}) in your wallet
+              If your wallet doesn’t open, select {networkLabel} in the wallet app and try again.
             </p>
           </div>
+        ) : approved ? (
+          <button
+            onClick={handleMint}
+            disabled={!canSubmit || !traits}
+            className="w-full py-3 bg-[var(--accent-2)] text-white font-bold font-[family-name:var(--font-orbitron)] text-sm rounded-lg hover:brightness-110 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+          >
+            2 / 2 — MINT CARD
+          </button>
         ) : (
           <button
-            onClick={() => approveMint(effectivePrice)}
-            disabled={currentPhase === 1 && !proofData && !autoVipUsable}
+            onClick={() => void approveMint(effectivePrice)}
+            disabled={!canSubmit}
             className="w-full py-3 bg-[var(--accent)] text-black font-bold font-[family-name:var(--font-orbitron)] text-sm rounded-lg hover:brightness-110 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
           >
             1 / 2 — APPROVE USDC
@@ -264,37 +250,38 @@ export function MintConfirm() {
         )
       )}
 
-      {phase === "approving" && (
-        <div className="flex items-center justify-center gap-3 py-3">
-          <div className="w-5 h-5 border-2 border-[var(--accent)] border-t-transparent rounded-full animate-spin" />
-          <span className="text-[var(--accent)] text-sm font-[family-name:var(--font-orbitron)]">
-            APPROVING…
-          </span>
-        </div>
+      {isSubmitting && (
+        <p role="status" className="text-sm text-[var(--accent)]">
+          Check your wallet to continue…
+        </p>
       )}
 
-      {/* Step 3 — Mint */}
-      {phase === "approved" && (
-        <button
-          onClick={handleMint}
-          className="w-full py-3 bg-[var(--accent-2)] text-white font-bold font-[family-name:var(--font-orbitron)] text-sm rounded-lg hover:brightness-110 transition-all"
-        >
-          2 / 2 — MINT CARD
-        </button>
-      )}
-
-      {phase === "minting" && (
-        <div className="flex items-center justify-center gap-3 py-3">
-          <div className="w-5 h-5 border-2 border-[var(--accent-2)] border-t-transparent rounded-full animate-spin" />
-          <span className="text-[var(--accent-2)] text-sm font-[family-name:var(--font-orbitron)]">
-            MINTING…
-          </span>
+      {pending && !isSubmitting && (
+        <div className="flex flex-col items-center gap-2 text-center text-sm">
+          <p role="status" className="text-[var(--accent)]">
+            {canRecover
+              ? `Checking ${networkLabel} for your ${pending.kind === "approval" ? "USDC approval" : "mint"}…`
+              : "Connect the wallet that started this transaction to check its status."}
+          </p>
+          {canRecover && (
+            <div className="flex flex-wrap justify-center gap-3">
+              <button type="button" disabled={isChecking} onClick={() => void recheck()}>
+                Check status
+              </button>
+              {!pending.hash && (
+                <button type="button" disabled={isChecking} onClick={() => void clearCancelledRequest()}>
+                  I cancelled the request in my wallet
+                </button>
+              )}
+            </div>
+          )}
         </div>
       )}
 
       <button
         onClick={() => goTo("reveal")}
-        className="text-[var(--foreground)]/40 text-sm hover:text-[var(--foreground)]/60 transition-colors"
+        disabled={isSubmitting || !!pending}
+        className="text-[var(--foreground)]/40 text-sm hover:text-[var(--foreground)]/60 transition-colors disabled:opacity-40"
       >
         ← Back to card
       </button>

@@ -1,6 +1,7 @@
 "use client";
 
 import type { useAccount, useWriteContract } from "wagmi";
+import type { Hash } from "viem";
 
 // Some wallet bridges (notably Farcaster's, which hands off to whichever
 // wallet is behind it) can silently fail to complete a chain switch and then
@@ -10,9 +11,16 @@ const WALLET_REQUEST_TIMEOUT_MS = 20_000;
 const WALLET_TIMEOUT_MESSAGE =
   "Wallet didn't respond in time. This can happen when a wallet bridge (e.g. Farcaster's) loses sync with the connected network — try reconnecting your wallet or reopening the app.";
 
-function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
+export class WalletRequestTimeoutError extends Error {
+  constructor() {
+    super(WALLET_TIMEOUT_MESSAGE);
+    this.name = "WalletRequestTimeoutError";
+  }
+}
+
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
   return new Promise<T>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(message)), ms);
+    const timer = setTimeout(() => reject(new WalletRequestTimeoutError()), ms);
     promise.then(
       (value) => {
         clearTimeout(timer);
@@ -38,7 +46,10 @@ export function createGuardedWrite(
   chainId: number,
   writeContractAsync: ReturnType<typeof useWriteContract>["writeContractAsync"]
 ) {
-  return async (params: Parameters<typeof writeContractAsync>[0]) => {
+  return async (
+    params: Parameters<typeof writeContractAsync>[0],
+    onSubmitted?: (hash: Hash) => void,
+  ) => {
     if (account.connector?.getChainId) {
       const liveChainId = await account.connector.getChainId().catch(() => chainId);
       if (liveChainId !== chainId) {
@@ -47,10 +58,12 @@ export function createGuardedWrite(
         );
       }
     }
-    return withTimeout(
-      writeContractAsync(params),
-      WALLET_REQUEST_TIMEOUT_MS,
-      WALLET_TIMEOUT_MESSAGE
-    );
+    const submission = writeContractAsync(params).then((hash) => {
+      // The wallet can broadcast after the UI's deadline. Retain the hash
+      // even if the caller has already moved on to read-only recovery.
+      onSubmitted?.(hash);
+      return hash;
+    });
+    return withTimeout(submission, WALLET_REQUEST_TIMEOUT_MS);
   };
 }
