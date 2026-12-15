@@ -132,7 +132,7 @@ export async function POST(req: Request) {
     const kitbashTraits = rollTraits(validHint ?? undefined);
     const rarity = deriveCardRarity(kitbashTraits);
     const stats = deriveStats(rarity);
-    const name = pickFallbackName(rarity);
+    const name = pickFallbackName(kitbashTraits);
     const faction = validHint ?? deriveFaction(kitbashTraits.colorway);
     const armorType = deriveArmorType(kitbashTraits);
 

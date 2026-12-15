@@ -1,42 +1,36 @@
-import type { Rarity } from "@/types/nft";
+import type { KitbashTraits } from "@/types/nft";
 
-export const NAME_POOLS: Record<Rarity, readonly string[]> = {
-  Common: [
-    "Aegis-Titan",
-    "Gundar-Vanguard Type-0",
-    "Lunar-Alloy Breacher",
-    "Obsidian Strider",
-  ],
-  Uncommon: [
-    "Titanium Vanguard",
-    "Obsidian-Frame",
-    "Lunar-Alloy MK-II",
-    "Gundar Sentinel",
-  ],
-  Rare: [
-    "Apex-Centurion",
-    "Sovereign-Frame",
-    "Exalted-Gundar",
-    "Nova-Alloy Harbinger",
-  ],
-  "Ultra Rare": [
-    "Zenith-Class Striker",
-    "Apex Sovereign Ver.Z",
-    "Nova-Alloy Vanguard",
-    "Exalted-Gundar Type-II",
-  ],
-  Legendary: [
-    "\u03A9 Iron-Duke",
-    "\u03A9 Paladin-Gundar",
-    "\u03A9 Ronin-Frame",
-    "\u03A9 Dreadnaught-Alloy",
-    "\u03A9 Valkyrie-Frame",
-  ],
+const PALETTE_CALLSIGNS: ReadonlyArray<readonly [RegExp, string]> = [
+  [/\b(orange|rusty)\b/i, "Ember"],
+  [/\b(red|crimson|maroon|pink)\b/i, "Cinder"],
+  [/\b(green|olive|emerald|lime)\b/i, "Grove"],
+  [/\b(teal|aurora|iridescent)\b/i, "Prism"],
+  [/\b(purple|violet)\b/i, "Dusk"],
+  [/\b(black|charcoal|midnight|navy)\b/i, "Shadow"],
+  [/\b(gold|tan|brown)\b/i, "Amber"],
+  [/\b(blue)\b/i, "Azure"],
+  [/\b(white|silver|chrome|arctic)\b/i, "Frost"],
+];
+
+const STANDARD_ROLES = ["Vanguard", "Lancer", "Sentry", "Ranger"] as const;
+const FRAME_ROLES: Record<string, readonly [string, string, string, string]> = {
+  "Heavy Armor": ["Bulwark", "Bastion", "Ward", "Anchor"],
+  "High Mobility": ["Strider", "Courier", "Kestrel", "Comet"],
+  Sniper: ["Watcher", "Rook", "Sparrow", "Lookout"],
+  Commander: ["Marshal", "Captain", "Herald", "Warden"],
+  Berserker: ["Breaker", "Ravager", "Raider", "Reaver"],
+  Stealth: ["Wraith", "Phantom", "Cipher", "Specter"],
+  "Full Armor": ["Citadel", "Rampart", "Garrison", "Aegis"],
 };
 
-export function pickFallbackName(rarity: Rarity): string {
-  const pool = NAME_POOLS[rarity];
-  return pool[Math.floor(Math.random() * pool.length)];
+export function pickFallbackName({ colorway, frameType }: Pick<KitbashTraits, "colorway" | "frameType">): string {
+  const callsign = PALETTE_CALLSIGNS.find(([pattern]) => pattern.test(colorway))?.[1] ?? "Slate";
+  const roles = Object.hasOwn(FRAME_ROLES, frameType) ? FRAME_ROLES[frameType] : STANDARD_ROLES;
+  const [roleDraw, ...designation] = crypto.getRandomValues(new Uint8Array(9));
+  const role = roles[roleDraw % roles.length];
+  const code = designation.map((byte) => byte.toString(16).padStart(2, "0")).join("").toUpperCase();
+
+  return `${callsign} ${role}-${code}`;
 }
 
 const ALLOWED_CHARS = /^[a-zA-Z0-9\- ]+$/;
@@ -105,9 +99,8 @@ export function validateCustomName(name: string): string | null {
 }
 
 /**
- * Content-only server-side gate. Accepts unicode (the \u03A9 symbol in the
- * Legendary pool must pass) but still blocks "gundam" and offensive terms in
- * case a client somehow submits a name that bypassed the strict form check.
+ * Content-only server-side gate. Accepts Unicode in older saved names while
+ * still blocking disallowed content when a client bypasses the form check.
  */
 export function validateNameContent(name: string): string | null {
   if (!name || name.trim().length === 0) return "Name required";
